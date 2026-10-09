@@ -54,6 +54,7 @@ sed "s/__USER__/$TARGET_USER/g" "$SCRIPT_DIR/systemd/teleprompter-adb-reverse.se
 cp "$SCRIPT_DIR/systemd/teleprompter-wifi-rebind.service" \
     /etc/systemd/system/teleprompter-wifi-rebind.service
 install -Dm755 "$SCRIPT_DIR/wifi-rebind.sh" /usr/local/libexec/teleprompter-wifi-rebind.sh
+install -Dm755 "$SCRIPT_DIR/adb-reverse.sh" /usr/local/libexec/teleprompter-adb-reverse.sh
 systemctl daemon-reload
 
 echo "Installing NetworkManager dispatchers..."
@@ -94,8 +95,13 @@ chown "$TARGET_USER:$TARGET_USER" "$USER_SERVICE_DIR/teleprompter-mirror.service
 sed "s|__PROJECT_DIR__|$PROJECT_DIR|g" "$SCRIPT_DIR/systemd/teleprompter-camera-keepalive.service" \
     > "$USER_SERVICE_DIR/teleprompter-camera-keepalive.service"
 chown "$TARGET_USER:$TARGET_USER" "$USER_SERVICE_DIR/teleprompter-camera-keepalive.service"
+# No placeholders to substitute in this one — it runs a fixed adb command.
+cp "$SCRIPT_DIR/systemd/teleprompter-adb-server.service" \
+    "$USER_SERVICE_DIR/teleprompter-adb-server.service"
+chown "$TARGET_USER:$TARGET_USER" "$USER_SERVICE_DIR/teleprompter-adb-server.service"
 as_user systemctl --user daemon-reload
 as_user systemctl --user enable teleprompter-mirror.service
+as_user systemctl --user enable teleprompter-adb-server.service
 
 echo "Installing GNOME Shell extension..."
 # Window listing and activation are only possible from inside gnome-shell:
@@ -124,10 +130,12 @@ echo "  systemd: /etc/systemd/system/teleprompter-tether-prompt.service"
 echo "  systemd: /etc/systemd/system/teleprompter-adb-reverse.service"
 echo "  systemd: /etc/systemd/system/teleprompter-wifi-rebind.service"
 echo "  script:  /usr/local/libexec/teleprompter-wifi-rebind.sh"
+echo "  script:  /usr/local/libexec/teleprompter-adb-reverse.sh"
 echo "  NM:      /etc/NetworkManager/dispatcher.d/99-teleprompter"
 echo "  NM:      /etc/NetworkManager/dispatcher.d/99-teleprompter-camera"
 echo "  desktop: $DESKTOP_DIR/teleprompter-mirror.desktop"
 echo "  systemd: $USER_SERVICE_DIR/teleprompter-mirror.service (user)"
+echo "  systemd: $USER_SERVICE_DIR/teleprompter-adb-server.service (user)"
 echo "  systemd: $USER_SERVICE_DIR/teleprompter-camera-keepalive.service (user, on-demand)"
 echo "  shell:   $EXT_DIR (GNOME extension)"
 echo ""

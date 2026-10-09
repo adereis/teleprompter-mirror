@@ -23,6 +23,7 @@ lib/        config.sh, teleprompter_config.py        (shared config)
 bin/        start-mirror.sh, open-cast.sh            (user launchers)
             focus-shared.sh
 system/     install.sh, uninstall.sh, *.desktop, wifi-rebind.sh
+            adb-reverse.sh                         (tablet tunnel)
             udev/ *.rules · systemd/ *.service
             networkmanager/ 99-teleprompter[-camera]
             gnome-extension/ teleprompter-focus@…    (window activation)
@@ -301,8 +302,27 @@ disconnects/reconnects reset everything. System hooks automate recovery:
   cycle down/up so the NM dispatcher doesn't fire, but ADB reverse state is lost.
   Complements the NM dispatcher's `adb reverse` (which handles fresh tethering).
 - `teleprompter-adb-reverse.service` — systemd one-shot service triggered by the
-  tethering udev rule. Waits for ADB readiness (`adb wait-for-device`) then
-  re-establishes `adb reverse tcp:8047 tcp:8047`.
+  tethering udev rule. Runs `system/adb-reverse.sh`, which attaches to the
+  running adb server and re-establishes `adb reverse tcp:8047 tcp:8047`. It
+  retries (`Restart=on-failure`, ~20 min) because the udev trigger fires at
+  coldplug, minutes before anyone logs in, and the tablet is unreadable until
+  then. `TimeoutStartSec=90` is load-bearing: `Type=oneshot` disables the start
+  timeout by default, which once left the old `adb wait-for-device` blocking
+  for an hour and made `Restart=` unreachable.
+- `teleprompter-adb-server.service` — systemd **user** service owning the adb
+  server (`adb server nodaemon`, bound to `127.0.0.1:5037`). Scoped to
+  `graphical-session.target` so the server exists exactly when the tablet is
+  readable — see the uaccess gotcha below for why that equivalence is the
+  whole fix rather than a tidiness choice.
+- `system/adb-reverse.sh` — the one implementation of "establish the tunnel",
+  shared by the udev unit and the NM dispatcher. It **must never start an adb
+  server**: every adb client silently daemonizes one when port 5037 is
+  unreachable, and such a server is born in the caller's cgroup, where systemd
+  kills it the moment the oneshot finishes — taking the reverse binding with
+  it, since the binding lives inside the server. So it probes for a server
+  first and exits nonzero when there is none. Takes an optional attempt-timeout
+  argument; the dispatcher passes `0` for a single pass so it never blocks
+  NetworkManager.
 - `99-teleprompter-wifi.rules` — udev rule. Detects the Atheros AR9271 USB WiFi
   adapter (`0cf3:9271`) and triggers `teleprompter-wifi-rebind.service`. After
   KVM switches or port changes, the `ath9k_htc` driver can fail to claim the
@@ -398,6 +418,43 @@ against it.
 
 ## Key gotchas
 
+- **After a reboot the tablet can be plugged in, tethered, routed and
+  firewalled correctly and still be unreachable, because the ADB reverse
+  tunnel is the one piece that depends on someone being logged in.** The
+  tablet's USB node is granted by logind's `uaccess` ACL, which exists only
+  while that user holds an **active seat session** — it is not a permanent
+  grant to the user. The udev rule fires at coldplug, so on 2026-10-09 the
+  service ran against a session that would not start for another nine
+  minutes. Three things then conspired to make that race permanent:
+  - **adb caches the refusal for the life of its server.** A server that
+    once saw `EACCES` reports `no permissions` forever, so the ACL arriving
+    later changes nothing. Waiting cannot fix this; only discarding the
+    server can. `adb devices` showing `no permissions` while
+    `getfacl /dev/bus/usb/BBB/DDD` *does* list the user is the exact
+    signature.
+  - **`Type=oneshot` disables the start timeout by default**, so the old
+    `ExecStartPre=adb wait-for-device` blocked for 59 minutes rather than
+    failing. A unit that cannot fail cannot retry.
+  - **The NM dispatcher logged success unconditionally** (`adb reverse …
+    2>/dev/null` followed by an unguarded `logger`), so the journal asserted
+    the tunnel was up the whole time it was absent.
+
+  Diagnosing a repeat: `adb reverse --list` is the ground truth, and
+  `adb shell curl -s -o /dev/null -w '%{http_code}' http://localhost:8047/view`
+  proves it end to end from the tablet's side. Do not trust the dispatcher's
+  log line alone for anything older than this commit.
+- **Nothing in the tunnel path may start an adb server implicitly.** Any adb
+  client daemonizes one when port 5037 is unreachable, and it inherits the
+  caller's cgroup — so a server started by the oneshot is SIGKILLed when the
+  unit finishes, and one started by the NM dispatcher is born root-spawned
+  before login, caching the tablet as unreadable *and* squatting on 5037 so
+  the real server cannot bind afterwards. `KillMode=process` does not rescue
+  the first case: `man systemd.kill` applies the cleanup `SIGKILL` to
+  `process` as well as `control-group`, sparing only the initial `SIGTERM`.
+  The server therefore belongs to `teleprompter-adb-server.service`, scoped
+  to `graphical-session.target` so that it exists precisely when the ACL
+  does — which makes the stale-cache state above unreachable rather than
+  merely recoverable.
 - Chrome obfuscates local IPs in WebRTC candidates with mDNS UUIDs. The server
   rewrites these to real IPs via regex in `_fix_mdns()`. Without this, the tablet
   can't connect on LAN. When multiple network interfaces exist (Wi-Fi + USB), each

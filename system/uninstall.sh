@@ -19,6 +19,7 @@ rm -f /etc/systemd/system/teleprompter-tether-prompt.service
 rm -f /etc/systemd/system/teleprompter-adb-reverse.service
 rm -f /etc/systemd/system/teleprompter-wifi-rebind.service
 rm -f /usr/local/libexec/teleprompter-wifi-rebind.sh
+rm -f /usr/local/libexec/teleprompter-adb-reverse.sh
 systemctl daemon-reload
 
 XDG_DIR="/run/user/$(id -u "$TARGET_USER")"
@@ -28,6 +29,9 @@ rm -f "$TARGET_HOME/.config/systemd/user/teleprompter-camera-keepalive.service"
 runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$XDG_DIR" \
     systemctl --user disable --now teleprompter-mirror.service 2>/dev/null || true
 rm -f "$TARGET_HOME/.config/systemd/user/teleprompter-mirror.service"
+runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$XDG_DIR" \
+    systemctl --user disable --now teleprompter-adb-server.service 2>/dev/null || true
+rm -f "$TARGET_HOME/.config/systemd/user/teleprompter-adb-server.service"
 runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$XDG_DIR" \
     systemctl --user daemon-reload 2>/dev/null || true
 

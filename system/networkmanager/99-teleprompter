@@ -31,9 +31,22 @@ logger -t teleprompter "Set never-default on '$CONN'"
 firewall-cmd --zone=trusted --change-interface="$IFACE" 2>/dev/null
 logger -t teleprompter "Firewall: $IFACE → trusted zone"
 
-# ADB reverse port forwarding (run as the user who owns the ADB server)
-runuser -u __USER__ -- adb reverse tcp:8047 tcp:8047 2>/dev/null
-logger -t teleprompter "ADB reverse: tablet localhost:8047 → laptop"
+# ADB reverse port forwarding, via the shared helper rather than a bare
+# `adb reverse`. Two reasons. A plain adb client daemonizes a server whenever
+# it cannot reach one, and on a boot-time 'up' that server would be born here
+# — in NetworkManager's cgroup, before the user's uaccess ACL exists, caching
+# the tablet as unreadable and squatting on port 5037 so the real server
+# cannot bind later. And the '0' asks for a single pass: this must not block
+# NetworkManager, since teleprompter-adb-reverse.service does the waiting.
+#
+# Report what actually happened, too. On a boot-time 'up' there is no session
+# yet and this legitimately fails; logging success regardless once hid a
+# missing tunnel for a whole login while the journal claimed it was up.
+if runuser -u __USER__ -- /usr/local/libexec/teleprompter-adb-reverse.sh 0; then
+    logger -t teleprompter "ADB reverse: tablet localhost:8047 → laptop"
+else
+    logger -t teleprompter "ADB reverse not established yet — see teleprompter-adb log"
+fi
 
 # Max brightness for teleprompter readability
 runuser -u __USER__ -- adb shell settings put system screen_brightness_mode 0 2>/dev/null

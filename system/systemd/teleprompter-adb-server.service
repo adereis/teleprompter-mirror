@@ -1,0 +1,21 @@
+[Unit]
+Description=ADB server owning the tablet link for Teleprompter Mirror
+# Scoped to the session on purpose. The tablet's USB node is readable only
+# while this user holds an active seat session (logind's uaccess ACL), and adb
+# caches a device it could not open for the life of its server. Starting the
+# server with the session means it can never predate the ACL, so the stale
+# "no permissions" state that survives a reboot cannot arise in the first
+# place. Logging out discards the server along with the ACL that justified it.
+PartOf=graphical-session.target
+
+[Service]
+# `server nodaemon` runs the server in the foreground so systemd can supervise
+# it. Without -a it binds 127.0.0.1:5037 only, as the project requires of
+# every listener — the tablet reaches us through ADB reverse, never directly.
+Type=exec
+ExecStart=/usr/bin/adb server nodaemon
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

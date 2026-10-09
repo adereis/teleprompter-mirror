@@ -1,8 +1,22 @@
 [Unit]
 Description=Restore ADB reverse port forwarding for Teleprompter Mirror
+# The udev trigger fires on coldplug at boot, minutes before anyone logs in,
+# and the tablet is only reachable once the user holds an active session.
+# There is no dependency to express that: this is a system unit and the adb
+# server it needs is a user one, so the gap is crossed by retrying instead.
+# Roughly 20 minutes of attempts at the RestartSec below, then give up and
+# leave recovery to the next plug event or `start-mirror.sh reconnect`.
+StartLimitIntervalSec=1800
+StartLimitBurst=60
 
 [Service]
 Type=oneshot
 User=__USER__
-ExecStartPre=/usr/bin/adb wait-for-device
-ExecStart=/usr/bin/adb reverse tcp:8047 tcp:8047
+# Type=oneshot disables the start timeout by default, which once left an
+# `adb wait-for-device` blocking for an hour on a tablet it had no permission
+# to open. Bound the attempt so a failure can actually be a failure — the
+# Restart= below is only reachable if the unit is allowed to fail.
+TimeoutStartSec=90
+ExecStart=/usr/local/libexec/teleprompter-adb-reverse.sh
+Restart=on-failure
+RestartSec=20
