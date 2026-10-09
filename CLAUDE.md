@@ -249,6 +249,16 @@ and a keyboard shortcut all raise the same window.
 When the tablet and camera WiFi adapter are on a USB KVM switch,
 disconnects/reconnects reset everything. System hooks automate recovery:
 
+The tablet hooks below are live. **The camera ones are installed but inert**
+while the WiFi link is in standby (see *Camera control* below) — they are
+`99-teleprompter-camera`, `teleprompter-camera-keepalive.service`,
+`99-teleprompter-wifi.rules`, `teleprompter-wifi-rebind.service` and
+`wifi-rebind.sh`. Each is gated on something that cannot currently happen: the
+dispatcher exits immediately unless `CONNECTION_ID` is the camera profile,
+whose autoconnect is off; the keepalive is `static`, so only that dispatcher
+can start it; and the udev rule matches a dongle that is unplugged. Replugging
+the dongle brings back `wlan0` and nothing else.
+
 - `99-teleprompter-tablet.rules` — udev rule. Detects Samsung tablet connecting
   in MTP mode (`04e8:6860`) and triggers a systemd service that opens tethering
   settings on the tablet via ADB. The user just taps the toggle.
@@ -502,6 +512,14 @@ against it.
   canvas crop instead.
 - The tablet is a Samsung Galaxy Tab A7 (SM-T500), Wi-Fi only, Android 12.
   USB tethering works despite being Wi-Fi only.
+- **The camera gotchas that follow describe a link that is currently in
+  standby** (see *Camera control* above). They are kept because they are
+  accurate and hard-won, not because they are live. Before debugging a camera
+  symptom against any of them, check that the link is actually in use:
+  `nmcli -f connection.autoconnect connection show Camera-A6300` and whether
+  the AR9271 dongle is even plugged in (`lsusb -d 0cf3:9271`, `ip link show
+  wlan0`). With autoconnect off or the dongle out, none of the hooks below can
+  fire and the symptom is coming from somewhere else.
 - The Sony A6300's WiFi AP hardcodes `192.168.122.0/24`, which collides with
   libvirt's default `virbr0` bridge. The libvirt default network was moved to
   `192.168.124.0/24` to fix this.
