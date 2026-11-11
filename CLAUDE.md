@@ -131,6 +131,8 @@ kicks — a worse failure than not being able to recover.
   `~/.config/systemd/user/` by `install.sh`. Auto-starts the mirror server at
   login (`WantedBy=graphical-session.target`), restarts on failure, stops on
   logout (`PartOf`). Uses `__PROJECT_DIR__` placeholder like the desktop entry.
+  Sets `PYTHONUNBUFFERED=1`: the server reports through `print()`, and without
+  it none of that output, startup banner included, ever reached the journal.
 
 ### Focusing the shared window
 

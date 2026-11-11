@@ -9,6 +9,12 @@ Type=exec
 # Optional per-machine overrides (port, bind address). The leading '-' makes
 # the file optional, so the service starts fine with the built-in defaults.
 EnvironmentFile=-%h/.config/teleprompter-mirror/config.env
+# The server reports through print(), and Python block-buffers stdout when it
+# is not a terminal. Under systemd stdout is a journal socket, and the server
+# prints too little to ever fill the 8 KiB buffer in front of it, so nothing
+# it printed, not even the startup banner, reached the journal. Only the
+# request log got through, because it goes to stderr.
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 __PROJECT_DIR__/app/mirror-server.py
 Restart=always
 RestartSec=5
