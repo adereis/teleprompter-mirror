@@ -17,7 +17,6 @@ import teleprompter_config  # noqa: E402
 import window_focus  # noqa: E402
 
 STATIC_DIR = Path(__file__).parent
-LAN_IPS = []
 
 # Binding to 127.0.0.1 keeps other machines out; it is not a trust boundary
 # against other *pages*. Any site the user has open can POST here, and a
@@ -89,10 +88,111 @@ def _fix_mdns(sdp_json, lan_ips):
     return json.dumps(data)
 
 
+# a=candidate:<foundation> <component> <transport> <priority> <address> <port> typ <type>
+_CANDIDATE_RE = re.compile(r"^a=candidate:\S+ (\d+) (\S+) \d+ (\S+) \d+ typ (\S+)")
+
+
+def summarize_candidates(sdp_json):
+    """Name each distinct candidate an SDP advertises, for one log line.
+
+    This is the only record of which paths each side offered, and so of
+    which ones the video could have taken. Only
+    component 1 counts, since an unmuxed RTCP component repeats it. mDNS names
+    collapse to a count: the UUID tells a reader nothing.
+    """
+    counts = {}
+    for line in json.loads(sdp_json).get("sdp", "").split("\r\n"):
+        m = _CANDIDATE_RE.match(line)
+        if not m or m.group(1) != "1":
+            continue
+        _, transport, address, kind = m.groups()
+        if _MDNS_RE.fullmatch(address):
+            address = "mDNS"
+        entry = f"{kind} {address}/{transport.lower()}"
+        counts[entry] = counts.get(entry, 0) + 1
+    if not counts:
+        return "no candidates"
+    return ", ".join(e if n == 1 else f"{e} ×{n}" for e, n in counts.items())
+
+
+def _parse_addresses(ip_json):
+    """(interface, IPv4 address) pairs from `ip -j -4 addr show` output."""
+    pairs = []
+    for link in json.loads(ip_json or "[]"):
+        for info in link.get("addr_info", []):
+            if info.get("family") == "inet" and info.get("local"):
+                pairs.append((link.get("ifname", "?"), info["local"]))
+    return pairs
+
+
+def read_local_addresses():
+    """This machine's routable IPv4 addresses, as the kernel has them now.
+
+    `scope global` leaves out loopback and link-local addresses, neither of
+    which the tablet could reach.
+    """
+    out = subprocess.run(
+        ["ip", "-j", "-4", "addr", "show", "scope", "global"],
+        capture_output=True, text=True, check=True, timeout=5).stdout
+    return _parse_addresses(out)
+
+
+def _format_addresses(pairs):
+    return ", ".join(f"{name} {ip}" for name, ip in pairs) or "none"
+
+
+def describe_change(before, after):
+    """'+usb0 10.0.0.2, -wlan0 192.168.1.5' between two address lists."""
+    added = [p for p in after if p not in before]
+    removed = [p for p in before if p not in after]
+    return ", ".join([f"+{n} {ip}" for n, ip in added] +
+                     [f"-{n} {ip}" for n, ip in removed])
+
+
+class LocalAddresses:
+    """The addresses that stand in for Chrome's mDNS names, read per message.
+
+    Without camera or microphone permission, Chrome offers only the interface
+    holding the default route, so the address that works is whatever that
+    interface has now. The server lives for the whole login, and docking,
+    undocking or moving to another network changes it underneath. A list read
+    once at startup never offers an address gained later, and keeps offering
+    ones the laptop has lost. Reading it per offer and answer costs one `ip`
+    call per connection attempt, and logging each change leaves a record of
+    which addresses existed when a connection was made.
+    """
+
+    def __init__(self, fixed=None, reader=read_local_addresses):
+        self._fixed = fixed
+        self._reader = reader
+        self._last = None
+        self._lock = threading.Lock()
+
+    def current(self):
+        """The IPs to substitute right now. Raises if they cannot be read."""
+        pairs = self._reader()
+        with self._lock:
+            before, self._last = self._last, pairs
+        if before is None:
+            print(f"  [signal] Local addresses: {_format_addresses(pairs)}")
+        elif change := describe_change(before, pairs):
+            print(f"  [signal] Local addresses changed: {change}")
+        if not self._fixed:
+            return [ip for _, ip in pairs]
+        # --ip is a promise the operator made at launch. Say so when the
+        # network has stopped keeping it, or the tablet is handed an
+        # address no interface answers on, and nothing else would tell.
+        if self._fixed not in (ip for _, ip in pairs):
+            print(f"  [signal] Warning: --ip {self._fixed} is not on any "
+                  f"interface (have: {_format_addresses(pairs)})")
+        return [self._fixed]
+
+
 class Handler(BaseHTTPRequestHandler):
     _lock = threading.Lock()
     _offer = None
     _answer = None
+    addresses = LocalAddresses()
 
     def _authorized(self, guarded):
         """Reject requests another origin's page could have made.
@@ -179,13 +279,25 @@ class Handler(BaseHTTPRequestHandler):
                 lambda: window_focus.remember(request.get("id"),
                                               surface=request.get("surface")))
 
+        if self.path in ("/offer", "/answer"):
+            # Outside the lock: a slow `ip` call must not hold up the other
+            # side's request.
+            try:
+                lan_ips = self.addresses.current()
+            except (OSError, ValueError, subprocess.SubprocessError) as err:
+                print(f"  [signal] Cannot read local addresses: {err}")
+                return self._respond(500, "application/json", json.dumps(
+                    {"error": f"cannot read local addresses: {err}"}))
+            print(f"  [signal] {self.path[1:]}: {summarize_candidates(body)}")
+            rewritten = _fix_mdns(body, lan_ips)
+
         with Handler._lock:
             if self.path == "/offer":
-                Handler._offer = _fix_mdns(body, LAN_IPS)
+                Handler._offer = rewritten
                 Handler._answer = None
                 return self._respond(200)
             elif self.path == "/answer":
-                Handler._answer = _fix_mdns(body, LAN_IPS)
+                Handler._answer = rewritten
                 return self._respond(200)
             elif self.path == "/reset":
                 Handler._offer = None
@@ -244,13 +356,15 @@ if __name__ == "__main__":
     parser.add_argument("--ip", help="Override LAN IP (default: auto-detect all)")
     args = parser.parse_args()
 
-    all_ips = subprocess.check_output(["hostname", "-I"]).decode().split()
-    LAN_IPS = [args.ip] if args.ip else [ip for ip in all_ips if ":" not in ip]
+    Handler.addresses = LocalAddresses(fixed=args.ip)
 
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     print(f"Teleprompter mirror on {args.bind}:{args.port}")
     print(f"  Cast:  http://localhost:{args.port}/cast")
     print(f"  View:  http://localhost:{args.port}/view  (tablet via ADB reverse)")
+    # A baseline for the change log, and a startup failure rather than a
+    # first-cast one if the addresses cannot be read at all.
+    Handler.addresses.current()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

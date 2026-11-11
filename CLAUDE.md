@@ -90,6 +90,12 @@ kicks — a worse failure than not being able to recover.
   signaling relay (SDP offer/answer exchange via POST/GET). Rewrites Chrome mDNS
   ICE candidates to real LAN IPs in `_fix_mdns()`. Supports `--bind` to override
   the bind address and `--ip` to force a specific IP for mDNS rewrite.
+  `LocalAddresses` reads those IPs (`ip -j -4 addr show scope global`) on every
+  offer and answer, not once at startup, and logs the list when it changes;
+  a `--ip` that no interface holds any more is logged as a warning. Each
+  offer and answer also logs the candidates it carried
+  (`summarize_candidates()`), which is the only record of which paths were on
+  offer for a given connection.
 - `cast.html` — Laptop-side. Two-column layout: video preview fills the left
   area, controls/status/stats in a right sidebar. Uses `getDisplayMedia()` +
   `RTCPeerConnection` to capture and send a window. Shows WebRTC stats (encode
@@ -471,6 +477,15 @@ against it.
   rewrites these to real IPs via regex in `_fix_mdns()`. Without this, the tablet
   can't connect on LAN. When multiple network interfaces exist (Wi-Fi + USB), each
   mDNS candidate is duplicated for every local IP so ICE finds any working path.
+  The cast page has no camera or microphone permission, so Chrome offers only
+  the interface that holds the default route, as mDNS names. The address that
+  matters is therefore whichever one that interface has *now*. The list used to
+  be read once at server start, and the server lives for the whole login, so an
+  address gained later (docking onto Ethernet, moving to another network) was
+  never offered. It is now read per signaling message. To check a connection
+  after the fact, `journalctl --user -u teleprompter-mirror` shows the
+  `[signal] Local addresses` in effect and what each `offer:` and `answer:`
+  carried.
 - Android Chrome blocks `video.play()` without prior user gesture. The `muted`
   attribute on the video element bypasses this for video-only streams.
 - USB tethering creates a wired connection that NetworkManager may set as the
