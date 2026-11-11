@@ -193,11 +193,14 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr + log)
         self.assertNotIn("kill-server", calls)
 
-    def test_nothing_on_the_bus_is_no_reason_to_retire(self):
-        # Tablet genuinely absent for a while, then plugged in.
+    def test_nothing_on_the_bus_ends_the_attempt_without_retiring(self):
+        # Tablet switched to another machine: its return starts a new run,
+        # so this one succeeds quietly rather than queueing retries.
         result, calls, log = self.run_script(unlisted_polls=6, adb_on_bus=False)
         self.assertEqual(result.returncode, 0, result.stderr + log)
+        self.assertIn("No ADB device on the bus", log)
         self.assertNotIn("kill-server", calls)
+        self.assertNotIn("adb reverse", calls)
 
     def test_switching_again_mid_recovery_earns_another_retirement(self):
         # The fresh server can miss the next burst too; the tablet's new

@@ -133,6 +133,14 @@ while :; do
             # can miss too, while the same appearance still unlisted after a
             # retirement would not be helped by another.
             now=$(adb_device_on_bus)
+            if [ -z "$now" ]; then
+                # Nothing to do until it returns, and its return starts this
+                # unit again. Failing here instead would only queue retries,
+                # and the RestartSec= wait of a queued retry swallows the
+                # start request udev sends when the tablet does come back.
+                log "No ADB device on the bus — waiting for the tablet's next arrival"
+                exit 0
+            fi
             if [ "$now" != "$seen" ]; then
                 seen=$now
                 absent_polls=0

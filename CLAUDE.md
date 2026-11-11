@@ -356,9 +356,12 @@ the dongle brings back `wlan0` and nothing else.
   running adb server and re-establishes `adb reverse tcp:8047 tcp:8047`. It
   retries (`Restart=on-failure`, ~20 min) because the udev trigger fires at
   coldplug, minutes before anyone logs in, and the tablet is unreadable until
-  then. `TimeoutStartSec=90` is load-bearing: `Type=oneshot` disables the start
-  timeout by default, which once left the old `adb wait-for-device` blocking
-  for an hour and made `Restart=` unreachable.
+  then. It exits successfully, without retrying, when no ADB device is on the
+  bus at all: the tablet's next arrival starts it again, and a queued retry's
+  `RestartSec=` wait would swallow that start request, which once delayed a
+  KVM reconnect by 20 seconds. `TimeoutStartSec=90` is load-bearing:
+  `Type=oneshot` disables the start timeout by default, which once left the old
+  `adb wait-for-device` blocking for an hour and made `Restart=` unreachable.
 - `teleprompter-adb-server.service` — systemd **user** service owning the adb
   server (`adb server nodaemon`, bound to `127.0.0.1:5037`). Scoped to
   `graphical-session.target` so the server exists exactly when the tablet is
