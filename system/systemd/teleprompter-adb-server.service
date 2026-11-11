@@ -14,6 +14,8 @@ PartOf=graphical-session.target
 # every listener — the tablet reaches us through ADB reverse, never directly.
 Type=exec
 ExecStart=/usr/bin/adb server nodaemon
+# adb-reverse.sh retires a server whose view of the tablet has gone stale and
+# relies on this to bring a fresh one back; it waits for the port to reopen.
 Restart=always
 RestartSec=5
 

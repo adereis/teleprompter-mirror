@@ -370,9 +370,17 @@ the dongle brings back `wlan0` and nothing else.
   unreachable, and such a server is born in the caller's cgroup, where systemd
   kills it the moment the oneshot finishes — taking the reverse binding with
   it, since the binding lives inside the server. So it probes for a server
-  first and exits nonzero when there is none. Once the tunnel is verified it
-  sets the tablet's brightness to max, logging a failure without failing the
-  unit, since the tunnel is the job.
+  first and exits nonzero when there is none. When the server's view is stale
+  (a cached `no permissions`, or no device listed for a few polls while an ADB
+  interface is plainly on the bus, the KVM case below), it retires the server
+  and waits for the session's unit to restart it before running any other adb
+  command. It retires at most once per appearance of the tablet, told apart by
+  the kernel's device number, since switching again mid-recovery is a new burst
+  the fresh server can miss too. The original `no permissions` recovery ran
+  `adb devices` straight after `adb kill-server`, which would have started a
+  server inside the unit. Once the tunnel is verified it sets the tablet's
+  brightness to max, logging a failure without failing the unit, since the
+  tunnel is the job.
 - `99-teleprompter-wifi.rules` — udev rule. Detects the Atheros AR9271 USB WiFi
   adapter (`0cf3:9271`) and triggers `teleprompter-wifi-rebind.service`. After
   KVM switches or port changes, the `ath9k_htc` driver can fail to claim the
@@ -507,6 +515,15 @@ against it.
   `teleprompter-adb-server.service`, scoped to `graphical-session.target` so
   that it exists precisely when the ACL does — which makes the stale-cache
   state above unreachable rather than merely recoverable.
+- **After a KVM switch the adb server can miss the tablet for good.** The
+  switch re-enumerates the whole hub in one burst, the server's log fills with
+  `Netlink: DEVTYPE not found` warnings, and the tablet is never listed again,
+  although the device node's ACL is correct and a fresh server lists it within
+  a second. A direct replug is a single event and has not triggered it. The
+  signature is `lsusb` showing the tablet, `adb devices` listing nothing, and
+  `getfacl` on its node listing the user. `adb-reverse.sh` treats that as a
+  stale server and retires it. Seen with android-tools 37.0.0 on 2026-11-11;
+  the cause inside adb is not established.
 - Chrome obfuscates local IPs in WebRTC candidates with mDNS UUIDs. The server
   rewrites these to real IPs via regex in `_fix_mdns()`. Without this, the tablet
   can't connect on LAN. The server cannot tell which interface a name stands

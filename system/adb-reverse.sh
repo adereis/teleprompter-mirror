@@ -29,11 +29,59 @@ SERVER_PORT="${ANDROID_ADB_SERVER_PORT:-5037}"
 # next try to the unit's Restart=.
 ATTEMPT_TIMEOUT=45
 POLL=3
+# Polls the tablet may stay unlisted, with its ADB interface on the bus, before
+# the server's view counts as stale. adb normally lists a device within a poll.
+ABSENT_GRACE_POLLS=3
+# Where USB interfaces appear. Overridable only so tests can supply a fixture.
+SYSFS_USB="${TELEPROMPTER_SYSFS_USB:-/sys/bus/usb/devices}"
 
 log() { logger -t "$TAG" "$1"; }
 
 adb_server_running() {
     (exec 3<>"/dev/tcp/127.0.0.1/$SERVER_PORT") 2>/dev/null
+}
+
+# Wait up to $2 tries, half a second apart, for the server port to be $1
+# ("up" or "down").
+wait_for_server() {
+    local want="$1" tries="$2" now
+    while [ "$tries" -gt 0 ]; do
+        if adb_server_running; then now=up; else now=down; fi
+        [ "$now" = "$want" ] && return 0
+        sleep 0.5
+        tries=$((tries - 1))
+    done
+    return 1
+}
+
+# Print which appearance of an ADB device is on the bus, whatever the adb
+# server believes: the device's sysfs name plus its device number, which the
+# kernel assigns afresh on every enumeration. Prints nothing when no device
+# exposes an ADB interface (class ff, subclass 42, protocol 01).
+adb_device_on_bus() {
+    local i
+    for i in "$SYSFS_USB"/*:*; do
+        [ -r "$i/bInterfaceClass" ] || continue
+        if [ "$(cat "$i/bInterfaceClass" "$i/bInterfaceSubClass" \
+                "$i/bInterfaceProtocol" 2>/dev/null | tr -d '\n')" = ff4201 ]; then
+            printf '%s#%s\n' "${i##*/}" "$(cat "${i%:*}/devnum" 2>/dev/null)"
+            return 0
+        fi
+    done
+}
+
+# Discard a server whose view of the tablet is stale, then wait for the
+# session's unit (teleprompter-adb-server.service, Restart=always) to start a
+# fresh one, which scans the bus anew. No adb client may run in between: with
+# port 5037 closed it would daemonize a server right here, in this unit's
+# cgroup, which is the failure this script exists to prevent.
+retire_server() {
+    log "$1 — retiring stale adb server"
+    adb kill-server >/dev/null 2>&1 || true
+    if ! wait_for_server down 10 || ! wait_for_server up 40; then
+        log "adb server did not come back after being retired"
+        exit 1
+    fi
 }
 
 # The adb state for the first attached device ("device", "no permissions; …",
@@ -51,6 +99,9 @@ if ! adb_server_running; then
 fi
 
 retired_stale_server=0
+absent_polls=0
+seen=""
+retired_for=""
 deadline=$((SECONDS + ATTEMPT_TIMEOUT))
 
 while :; do
@@ -63,13 +114,34 @@ while :; do
         "no permissions"*)
             # The running server opened the tablet before the ACL existed and
             # cached the refusal. That only happens if the session went
-            # inactive and came back, but it is cheap to undo: killing the
-            # server makes its unit restart it, and the fresh scan sees the
-            # ACL that is there now.
+            # inactive and came back, but it is cheap to undo: a fresh server
+            # sees the ACL that is there now.
             if [ "$retired_stale_server" -eq 0 ]; then
-                log "Tablet attached but not accessible — retiring stale adb server"
-                adb kill-server >/dev/null 2>&1 || true
                 retired_stale_server=1
+                retire_server "Tablet attached but not accessible"
+                continue
+            fi
+            ;;
+        "")
+            # The server can also miss a device altogether. A KVM switch
+            # re-enumerates the whole hub in one burst, and the server has
+            # been seen to sit through it and never list the tablet again,
+            # with the device node's permissions in order. A fresh server
+            # lists it at once. Allow a few polls first, since a normal
+            # plug-in is listed within one, and count them per appearance:
+            # switching again mid-recovery is a new burst the fresh server
+            # can miss too, while the same appearance still unlisted after a
+            # retirement would not be helped by another.
+            now=$(adb_device_on_bus)
+            if [ "$now" != "$seen" ]; then
+                seen=$now
+                absent_polls=0
+            fi
+            absent_polls=$((absent_polls + 1))
+            if [ -n "$seen" ] && [ "$seen" != "$retired_for" ] &&
+                [ "$absent_polls" -ge "$ABSENT_GRACE_POLLS" ]; then
+                retired_for=$seen
+                retire_server "An ADB interface is on the bus but adb lists no device"
                 continue
             fi
             ;;
