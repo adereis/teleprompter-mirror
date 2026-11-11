@@ -1,3 +1,11 @@
-# Detect Samsung tablet in MTP+ADB mode and prompt for USB tethering.
-# Samsung USB IDs: 04e8:6860 (MTP), 04e8:6864 (tethering).
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", ATTR{idProduct}=="6860", TAG+="systemd", ENV{SYSTEMD_WANTS}="teleprompter-tether-prompt.service"
+# Restore the ADB reverse tunnel whenever the tablet appears with USB debugging
+# on, whatever USB mode it came up in. The tunnel is all the cable is for: it
+# carries the /view page and the WebRTC signaling, while the video itself goes
+# over the network.
+#
+# Matched on the ADB interface (class ff, subclass 42, protocol 01) rather than
+# on the product ID, because the product ID changes with the USB mode. Samsung
+# reports 04e8:6860 for file transfer, 04e8:6864 for tethering and 04e8:686c
+# for MIDI, all with ADB, and a rule keyed to one of them silently stops firing
+# in the others.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="04e8", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="42", ATTR{bInterfaceProtocol}=="01", TAG+="systemd", ENV{SYSTEMD_WANTS}="teleprompter-adb-reverse.service"

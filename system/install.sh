@@ -40,15 +40,21 @@ CAMERA_CONNECTION="$(read_config TELEPROMPTER_CAMERA_CONNECTION Camera-A6300)"
 CAMERA_BSSID="$(read_config TELEPROMPTER_CAMERA_BSSID "")"
 echo "Camera WiFi connection: $CAMERA_CONNECTION"
 
+# The tablet used to be switched into USB tethering, with hooks to prompt for
+# it and to fix routing and the firewall once it was up. The video never used
+# that link, so those hooks are gone. Remove any copies an earlier install left
+# behind, or the old prompt keeps opening the tethering settings on every plug.
+echo "Removing hooks from earlier versions..."
+rm -f /etc/udev/rules.d/99-teleprompter-tether.rules
+rm -f /etc/systemd/system/teleprompter-tether-prompt.service
+rm -f /etc/NetworkManager/dispatcher.d/99-teleprompter
+
 echo "Installing udev rules..."
 cp "$SCRIPT_DIR/udev/99-teleprompter-tablet.rules" /etc/udev/rules.d/
-cp "$SCRIPT_DIR/udev/99-teleprompter-tether.rules" /etc/udev/rules.d/
 cp "$SCRIPT_DIR/udev/99-teleprompter-wifi.rules" /etc/udev/rules.d/
 udevadm control --reload-rules
 
 echo "Installing systemd services..."
-sed "s/__USER__/$TARGET_USER/g" "$SCRIPT_DIR/systemd/teleprompter-tether-prompt.service" \
-    > /etc/systemd/system/teleprompter-tether-prompt.service
 sed "s/__USER__/$TARGET_USER/g" "$SCRIPT_DIR/systemd/teleprompter-adb-reverse.service" \
     > /etc/systemd/system/teleprompter-adb-reverse.service
 cp "$SCRIPT_DIR/systemd/teleprompter-wifi-rebind.service" \
@@ -57,11 +63,7 @@ install -Dm755 "$SCRIPT_DIR/wifi-rebind.sh" /usr/local/libexec/teleprompter-wifi
 install -Dm755 "$SCRIPT_DIR/adb-reverse.sh" /usr/local/libexec/teleprompter-adb-reverse.sh
 systemctl daemon-reload
 
-echo "Installing NetworkManager dispatchers..."
-sed "s/__USER__/$TARGET_USER/g" "$SCRIPT_DIR/networkmanager/99-teleprompter" \
-    > /etc/NetworkManager/dispatcher.d/99-teleprompter
-chmod +x /etc/NetworkManager/dispatcher.d/99-teleprompter
-
+echo "Installing NetworkManager dispatcher..."
 sed -e "s/__USER__/$TARGET_USER/g" -e "s|__PROJECT_DIR__|$PROJECT_DIR|g" \
     -e "s|__CAMERA_CONNECTION__|$CAMERA_CONNECTION|g" \
     "$SCRIPT_DIR/networkmanager/99-teleprompter-camera" \
@@ -124,14 +126,11 @@ echo "  log out and back in to activate it"
 echo ""
 echo "Installed:"
 echo "  udev:    /etc/udev/rules.d/99-teleprompter-tablet.rules"
-echo "  udev:    /etc/udev/rules.d/99-teleprompter-tether.rules"
 echo "  udev:    /etc/udev/rules.d/99-teleprompter-wifi.rules"
-echo "  systemd: /etc/systemd/system/teleprompter-tether-prompt.service"
 echo "  systemd: /etc/systemd/system/teleprompter-adb-reverse.service"
 echo "  systemd: /etc/systemd/system/teleprompter-wifi-rebind.service"
 echo "  script:  /usr/local/libexec/teleprompter-wifi-rebind.sh"
 echo "  script:  /usr/local/libexec/teleprompter-adb-reverse.sh"
-echo "  NM:      /etc/NetworkManager/dispatcher.d/99-teleprompter"
 echo "  NM:      /etc/NetworkManager/dispatcher.d/99-teleprompter-camera"
 echo "  desktop: $DESKTOP_DIR/teleprompter-mirror.desktop"
 echo "  systemd: $USER_SERVICE_DIR/teleprompter-mirror.service (user)"

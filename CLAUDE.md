@@ -9,6 +9,11 @@ Uses WebRTC (`mirror-server.py`, `cast.html`, `view.html`) to capture a
 specific window and stream it to a tablet. The tablet displays the stream
 mirrored, acting as a teleprompter near the camera lens.
 
+The video travels over the network, tablet WiFi to the laptop's default-route
+interface. The USB cable carries only an ADB reverse tunnel, through which the
+tablet loads `/view` and exchanges the WebRTC offer and answer, and it keeps
+the tablet charged. See *Network paths*.
+
 ## Architecture
 
 The repo is grouped by purpose. Component names below are basenames; this map
@@ -18,14 +23,13 @@ gives their home directory:
 app/        mirror-server.py, cast.html, view.html, latency-test.html, icon.svg, manifest.json
 camera/     camera-control.py
 lib/        config.sh, teleprompter_config.py        (shared config)
-            usb.sh                                 (tablet interface discovery)
             window_focus.py                        (raise the shared window)
 bin/        start-mirror.sh, open-cast.sh            (user launchers)
             focus-shared.sh
 system/     install.sh, uninstall.sh, *.desktop, wifi-rebind.sh
             adb-reverse.sh                         (tablet tunnel)
             udev/ *.rules · systemd/ *.service
-            networkmanager/ 99-teleprompter[-camera]
+            networkmanager/ 99-teleprompter-camera
             gnome-extension/ teleprompter-focus@…    (window activation)
 docs/       CAMERA.md
 tests/      loader.py, test_*.py
@@ -111,7 +115,9 @@ kicks — a worse failure than not being able to recover.
   that started it and is invalidated by Stop. HTTP failures trigger backoff.
 - `view.html` — Tablet-side. Receives WebRTC stream and displays it fullscreen with
   horizontal flip (`scaleX(-1)` for teleprompter mirror effect). Sets
-  `jitterBufferTarget=0` to minimize receive-side buffering on USB. Requests
+  `jitterBufferTarget=0`, which is a floor rather than a size: the receiver
+  still holds ~40 ms of buffer to cover arrival jitter, over WiFi and USB
+  alike. Requests
   Screen Wake Lock to keep the tablet on. Auto-reconnects on disconnect.
   A single retry loop owns negotiation and disconnection cleanup, including
   removing resize listeners. Failed SDP or HTTP operations re-enter that loop.
@@ -124,21 +130,57 @@ kicks — a worse failure than not being able to recover.
   teleprompter icon. Without `--class`, the cast window groups with Chrome in the
   taskbar, which is the correct behavior for tab capture to work. Shows a zenity
   error dialog if the server isn't running.
-- `start-mirror.sh` — One-command USB tethering + server startup. Supports
-  `usb` (full setup), `reconnect` (re-enable USB without restarting server),
-  and no-argument (server only) modes. `lib/usb.sh` selects the interface by
-  driver (`rndis_host` or `cdc_ether`) and USB identity (`04e8:6864`), rejects
-  ambiguous matches, and tolerates no match while USB modes change.
-  Before routing/firewall changes, the launcher
-  checks the active profile name and modifies it by UUID. The NM dispatcher
-  uses its event's connection ID/UUID, avoiding substring and duplicate-name
-  matches against unrelated active profiles.
+- `start-mirror.sh` — Starts the server, optionally setting up the tablet's
+  ADB reverse tunnel first: `usb` (tunnel + server), `reconnect` (tunnel only,
+  server left running), and no-argument (server only). It runs plain `adb`
+  commands, so unlike `adb-reverse.sh` it will start an adb server when none
+  is running. That is acceptable from a terminal and never from a hook.
 - `teleprompter-mirror.service` — systemd user service template. Installed to
   `~/.config/systemd/user/` by `install.sh`. Auto-starts the mirror server at
   login (`WantedBy=graphical-session.target`), restarts on failure, stops on
   logout (`PartOf`). Uses `__PROJECT_DIR__` placeholder like the desktop entry.
   Sets `PYTHONUNBUFFERED=1`: the server reports through `print()`, and without
   it none of that output, startup banner included, ever reached the journal.
+
+### Network paths
+
+The tablet and the laptop are connected two ways, and each carries something
+different:
+
+| Path | Carries | Why |
+|---|---|---|
+| USB cable, ADB reverse `tcp:8047` | `/view`, `/offer`, `/answer`, the focus routes | the server binds to localhost only |
+| LAN: tablet WiFi to the laptop's default-route interface | the WebRTC video (UDP) | the only path either browser offers |
+
+Neither browser offers a network path over USB, so the project no longer uses
+USB tethering: it carried nothing. Measured 2026-11-11 with tethering up, the
+cast page (no camera or microphone permission) offered only the interface
+holding the default route, as mDNS names, and Android Chrome offered only its
+WiFi address, never the tethering interface. Forcing the video onto the cable
+by turning the tablet's WiFi off changed nothing measurable. The round trip
+was a 4 ms median on both, jitter matched, and the receiver held ~40 ms of
+buffer on both despite `jitterBufferTarget=0`. The network adds about 2 ms one
+way; the delay that remains is receive buffering driven by uneven frame
+arrival, which no network path changes.
+
+Consequences worth knowing:
+
+- **The tablet must be on the same network as the laptop.** A guest or office
+  network with client isolation blocks the video while the tunnel keeps
+  working, so the signature is a viewer that connects but never plays.
+- **The video needs no open firewall port.** The tablet offers its real WiFi
+  address, so the laptop sends first and the replies are admitted as part of
+  that exchange by connection tracking.
+- **A running stream survives losing the cable.** Only the next connection
+  needs the tunnel.
+
+To see which path a live connection uses, read the viewer's own statistics.
+Forward Chrome's debug socket (`adb forward tcp:N
+localabstract:chrome_devtools_remote`), then over the DevTools protocol find
+the peer with `Runtime.queryObjects(RTCPeerConnection.prototype)`, since the
+page keeps it in a closure, and call `getStats()` on it. The transport's
+selected candidate pair names both addresses. The server's `[signal] offer:`
+and `answer:` lines show what each side offered.
 
 ### Focusing the shared window
 
@@ -267,18 +309,14 @@ whose autoconnect is off; the keepalive is `static`, so only that dispatcher
 can start it; and the udev rule matches a dongle that is unplugged. Replugging
 the dongle brings back `wlan0` and nothing else.
 
-- `99-teleprompter-tablet.rules` — udev rule. Detects Samsung tablet connecting
-  in MTP mode (`04e8:6860`) and triggers a systemd service that opens tethering
-  settings on the tablet via ADB. The user just taps the toggle.
-- `99-teleprompter` — NetworkManager dispatcher. Fires when `usb0` comes up
-  after tethering is enabled. Fixes routing (never-default), firewall (trusted
-  zone), and ADB reverse port forwarding. No user action needed. Uses a
-  filter: connection name must match `"Wired connection"*` AND
-  the network driver must be `rndis_host` or `cdc_ether` (Android USB
-  tethering), with USB identity `04e8:6864` matching the tethering udev rule.
-  The identity check also excludes ordinary `cdc_ether` dongles. This prevents
-  poisoning Thunderbolt dock ethernet, which also auto-creates as
-  `"Wired connection N"` before being renamed.
+- `99-teleprompter-tablet.rules` — udev rule. Starts
+  `teleprompter-adb-reverse.service` whenever a Samsung device appears with an
+  ADB interface (class `ff`, subclass `42`, protocol `01`), in any USB mode, so
+  a replug, KVM switch or resume restores the tunnel with no tablet
+  interaction. It matches the interface rather than the product ID because the
+  ID changes with the USB mode (`04e8:6860` file transfer, `04e8:6864`
+  tethering, `04e8:686c` MIDI). The tethering-era rules were each keyed to one
+  ID, so a tablet that came up in another mode silently got no tunnel.
 - `99-teleprompter-camera` — NetworkManager dispatcher. Acts on `up` (runs
   `camera-control.py reconnect`, which waits for the camera to answer then
   applies the same NotReady gate as `start`), `down`
@@ -313,14 +351,8 @@ the dongle brings back `wlan0` and nothing else.
   (`LensBusy`) is a normal outcome meaning someone else is already on it.
   `KEEPALIVE_RECOVERY_COOLDOWN` keeps it from hammering a camera whose AP has
   wedged and needs a physical power cycle.
-- `99-teleprompter-tether.rules` — udev rule. Detects the Samsung tablet connecting
-  in tethering+ADB mode (`04e8:6864`) and triggers `teleprompter-adb-reverse.service`.
-  Covers the case where the laptop disconnects and reconnects (suspend/resume, KVM
-  switch, dock) while the tablet stays in tethering mode — `usb0` may not fully
-  cycle down/up so the NM dispatcher doesn't fire, but ADB reverse state is lost.
-  Complements the NM dispatcher's `adb reverse` (which handles fresh tethering).
 - `teleprompter-adb-reverse.service` — systemd one-shot service triggered by the
-  tethering udev rule. Runs `system/adb-reverse.sh`, which attaches to the
+  tablet udev rule. Runs `system/adb-reverse.sh`, which attaches to the
   running adb server and re-establishes `adb reverse tcp:8047 tcp:8047`. It
   retries (`Restart=on-failure`, ~20 min) because the udev trigger fires at
   coldplug, minutes before anyone logs in, and the tablet is unreadable until
@@ -333,22 +365,20 @@ the dongle brings back `wlan0` and nothing else.
   readable — see the uaccess gotcha below for why that equivalence is the
   whole fix rather than a tidiness choice.
 - `system/adb-reverse.sh` — the one implementation of "establish the tunnel",
-  shared by the udev unit and the NM dispatcher. It **must never start an adb
+  run by the udev-triggered unit. It **must never start an adb
   server**: every adb client silently daemonizes one when port 5037 is
   unreachable, and such a server is born in the caller's cgroup, where systemd
   kills it the moment the oneshot finishes — taking the reverse binding with
   it, since the binding lives inside the server. So it probes for a server
-  first and exits nonzero when there is none. Takes an optional attempt-timeout
-  argument; the dispatcher passes `0` for a single pass so it never blocks
-  NetworkManager.
+  first and exits nonzero when there is none. Once the tunnel is verified it
+  sets the tablet's brightness to max, logging a failure without failing the
+  unit, since the tunnel is the job.
 - `99-teleprompter-wifi.rules` — udev rule. Detects the Atheros AR9271 USB WiFi
   adapter (`0cf3:9271`) and triggers `teleprompter-wifi-rebind.service`. After
   KVM switches or port changes, the `ath9k_htc` driver can fail to claim the
   USB interface despite successful enumeration (no `wlan0` created). The service
   waits for normal probe, then forces a USB re-probe if needed. (Replaced the
   original MT7601U `148f:7601`, whose receiver failed 2026-09.)
-- `teleprompter-tether-prompt.service` — systemd one-shot service triggered by
-  the tablet udev rule. Runs `adb shell am start` as the user.
 - `teleprompter-wifi-rebind.service` — systemd one-shot service triggered by
   the WiFi adapter udev rule. Runs `wifi-rebind.sh` as root (needs sysfs
   write access to toggle USB device authorization).
@@ -364,9 +394,12 @@ the dongle brings back `wlan0` and nothing else.
   contain no hardcoded paths or usernames. The extension is copied into the
   user's `~/.local/share/gnome-shell/extensions/` and enabled via
   `gnome-extensions enable` plus `system/extension-state.py` (see the gotcha
-  below).
+  below). It also deletes the tethering hooks earlier versions installed (the
+  tether udev rule, `teleprompter-tether-prompt.service` and the
+  `99-teleprompter` dispatcher), which would otherwise keep firing.
 - `uninstall.sh` — Removes all files installed by `install.sh` (including the
-  user service — disables and stops it first).
+  user service — disables and stops it first), plus those earlier tethering
+  hooks.
 - `teleprompter-mirror.desktop` — Desktop entry template. Installed to
   `~/.local/share/applications/` by `install.sh`.
 
@@ -436,8 +469,8 @@ against it.
 
 ## Key gotchas
 
-- **After a reboot the tablet can be plugged in, tethered, routed and
-  firewalled correctly and still be unreachable, because the ADB reverse
+- **After a reboot the tablet can be plugged in and on the network and still
+  be unreachable, because the ADB reverse
   tunnel is the one piece that depends on someone being logged in.** The
   tablet's USB node is granted by logind's `uaccess` ACL, which exists only
   while that user holds an **active seat session** — it is not a permanent
@@ -453,30 +486,32 @@ against it.
   - **`Type=oneshot` disables the start timeout by default**, so the old
     `ExecStartPre=adb wait-for-device` blocked for 59 minutes rather than
     failing. A unit that cannot fail cannot retry.
-  - **The NM dispatcher logged success unconditionally** (`adb reverse …
+  - **The tethering dispatcher of the time logged success unconditionally**
+    (`adb reverse …
     2>/dev/null` followed by an unguarded `logger`), so the journal asserted
     the tunnel was up the whole time it was absent.
 
   Diagnosing a repeat: `adb reverse --list` is the ground truth, and
   `adb shell curl -s -o /dev/null -w '%{http_code}' http://localhost:8047/view`
-  proves it end to end from the tablet's side. Do not trust the dispatcher's
-  log line alone for anything older than this commit.
+  proves it end to end from the tablet's side. Log lines from that
+  dispatcher, which no longer exists, are not evidence either way.
 - **Nothing in the tunnel path may start an adb server implicitly.** Any adb
   client daemonizes one when port 5037 is unreachable, and it inherits the
   caller's cgroup — so a server started by the oneshot is SIGKILLed when the
-  unit finishes, and one started by the NM dispatcher is born root-spawned
-  before login, caching the tablet as unreadable *and* squatting on 5037 so
-  the real server cannot bind afterwards. `KillMode=process` does not rescue
-  the first case: `man systemd.kill` applies the cleanup `SIGKILL` to
-  `process` as well as `control-group`, sparing only the initial `SIGTERM`.
-  The server therefore belongs to `teleprompter-adb-server.service`, scoped
-  to `graphical-session.target` so that it exists precisely when the ACL
-  does — which makes the stale-cache state above unreachable rather than
-  merely recoverable.
+  unit finishes, and one started by a root-run hook (as the old tethering
+  dispatcher could) is born before login, caching the tablet as unreadable
+  *and* squatting on 5037 so the real server cannot bind afterwards.
+  `KillMode=process` does not rescue the first case: `man systemd.kill`
+  applies the cleanup `SIGKILL` to `process` as well as `control-group`,
+  sparing only the initial `SIGTERM`. The server therefore belongs to
+  `teleprompter-adb-server.service`, scoped to `graphical-session.target` so
+  that it exists precisely when the ACL does — which makes the stale-cache
+  state above unreachable rather than merely recoverable.
 - Chrome obfuscates local IPs in WebRTC candidates with mDNS UUIDs. The server
   rewrites these to real IPs via regex in `_fix_mdns()`. Without this, the tablet
-  can't connect on LAN. When multiple network interfaces exist (Wi-Fi + USB), each
-  mDNS candidate is duplicated for every local IP so ICE finds any working path.
+  can't connect on LAN. The server cannot tell which interface a name stands
+  for, so each mDNS candidate is duplicated for every local IP and ICE finds
+  whichever one works.
   The cast page has no camera or microphone permission, so Chrome offers only
   the interface that holds the default route, as mDNS names. The address that
   matters is therefore whichever one that interface has *now*. The list used to
@@ -488,24 +523,25 @@ against it.
   carried.
 - Android Chrome blocks `video.play()` without prior user gesture. The `muted`
   attribute on the video element bypasses this for video-only streams.
-- USB tethering creates a wired connection that NetworkManager may set as the
-  default route, breaking internet. Fix with `ipv4.never-default yes` on the USB
-  connection profile — this persists across reconnects.
-- USB tethering interface naming varies by kernel/driver: `usb0` (legacy),
-  `enp*` (predictable naming), or `enx*` (MAC-based). Scripts must match all three.
-- `adb shell svc usb setFunctions rndis,adb` temporarily kills the ADB connection
-  because the USB stack resets. The command exits 137 (SIGKILL) — this is expected.
-  ADB reconnects within ~5 seconds.
-- Samsung tablets may silently revert the USB function back to MTP. The
-  `start-mirror.sh` script falls back to opening the tethering Settings UI via
-  `adb shell am start -a android.settings.TETHER_SETTINGS` when this happens.
-- Fedora's firewalld blocks WebRTC media (UDP) by default. Move the USB interface
-  to the `trusted` zone (`firewall-cmd --zone=trusted --change-interface=usb0`).
-  This is runtime-only. The signaling server no longer needs a TCP firewall rule
-  since it binds to localhost (tablet reaches it via ADB reverse).
-- The tablet's Wi-Fi can stay on when using USB tethering — the firewall naturally
-  forces WebRTC media over USB. Wi-Fi UDP is blocked by the default zone, while
-  USB is in the trusted zone. ICE tries both paths and selects USB.
+- **USB tethering was removed because it carried no video** (see *Network
+  paths*). The docs used to claim the firewall forced the video onto USB; it
+  never did. If tethering is ever brought back, git history holds the hooks and
+  their hard-won details: NetworkManager making the tethered link the default
+  route, interface naming (`usb0`/`enp*`/`enx*`), Samsung reverting
+  `svc usb setFunctions rndis,adb` to MTP, and dock Ethernet sharing the
+  `Wired connection N` name. One thing history doesn't have: setting the
+  tablet's *Default USB configuration* to tethering (Developer options, or
+  `adb shell svc usb setScreenUnlockedFunctions rndis`) makes it come up
+  tethered on every plug with no prompt, which Samsung does honor.
+- **The tablet's default USB mode is MIDI, to avoid Samsung's data prompt.**
+  Samsung falls back to file transfer (MTP) and then asks "Allow access to
+  tablet data?" on every connection, which interrupts every KVM switch. Android
+  cannot make plain charging the default: clearing the default
+  (`svc usb setScreenUnlockedFunctions` with no argument) is that fallback.
+  MIDI is the lightest mode without file access, with no network link and an
+  inert MIDI device on the laptop, and ADB works in it as in any mode. It is
+  tablet state, not repo state, so a factory reset loses it; README tells
+  users to set it.
 - A newly installed GNOME Shell extension is invisible to the running shell:
   `gnome-extensions enable` answers "Extension does not exist", and
   `org.gnome.Shell.Extensions.ReloadExtension` now returns
@@ -528,7 +564,6 @@ against it.
   is `app/cast.html`'s crop mode, which uses Chrome's `getDisplayMedia()` +
   canvas crop instead.
 - The tablet is a Samsung Galaxy Tab A7 (SM-T500), Wi-Fi only, Android 12.
-  USB tethering works despite being Wi-Fi only.
 - **The camera gotchas that follow describe a link that is currently in
   standby** (see *Camera control* above). They are kept because they are
   accurate and hard-won, not because they are live. Before debugging a camera
@@ -758,14 +793,6 @@ against it.
   `~/.config/wireplumber/wireplumber.conf.d/prefer-hdmi-capture.conf` boosts
   the HDMI capture's `priority.session` above the built-in camera so the
   external camera is preferred. Both cameras remain available in app dropdowns.
-- The `99-teleprompter` NM dispatcher must only match tablet USB tethering
-  connections, not all USB ethernet. It checks the NM connection
-  name (`Wired connection *`), network driver (`rndis_host` or `cdc_ether`),
-  and Samsung tethering USB identity (`04e8:6864`).
-  Connection name alone is insufficient — Thunderbolt dock ethernet also
-  auto-creates as `"Wired connection N"` and would get `never-default yes` set
-  on it, breaking internet connectivity. The USB identity is necessary because
-  ordinary Ethernet devices can also use `cdc_ether`.
 
 ## Security and privacy rules
 
@@ -794,12 +821,11 @@ This repo is public. Every commit is auditable. Follow these rules strictly.
 
 - **Routing priority**: the wired Ethernet profile is the primary internet
   uplink; the home/office Wi-Fi profile is the automatic fallback. Both must keep
-  `ipv4.never-default no` (the default). Tablet USB (`Wired connection N`) and
-  camera WiFi (the `TELEPROMPTER_CAMERA_CONNECTION` profile) are local-only —
-  both use `never-default yes`
-  and must never carry a default route. NM auto-assigns metrics (~100 for
-  ethernet, ~600 for WiFi) and adds +20,000 to WiFi when a wired default
-  exists, so no explicit metrics are needed.
+  `ipv4.never-default no` (the default). Camera WiFi (the
+  `TELEPROMPTER_CAMERA_CONNECTION` profile) is local-only — it uses
+  `never-default yes` and must never carry a default route. NM auto-assigns
+  metrics (~100 for ethernet, ~600 for WiFi) and adds +20,000 to WiFi when a
+  wired default exists, so no explicit metrics are needed.
 - **Servers bind to localhost only** (`127.0.0.1`). The tablet reaches them via
   ADB reverse port forwarding. Never bind to `0.0.0.0` or a LAN address.
 - **Localhost is not a trust boundary against other pages.** Binding to
@@ -817,21 +843,20 @@ This repo is public. Every commit is auditable. Follow these rules strictly.
   connections arrive from `127.0.0.1`, so they are indistinguishable from
   local ones. Keep these endpoints to listing and raising windows that already
   exist. Never let them launch, close, or send input to anything.
-- **USB tethering interfaces go in the `trusted` firewall zone** at runtime only
-  (no `--permanent`). All other interfaces stay in their default restricted zones.
 - **Camera WiFi uses a dedicated adapter** (`wlan0`) with `never-default yes` so
   it never becomes a route to the internet.
 ### Dispatcher and system hooks
 
-- **Match tablet connections by NM connection name, driver, and USB identity.** Name
-  alone (`Wired connection *`) is ambiguous — Thunderbolt dock ethernet also
-  auto-creates with that name. The driver check (`rndis_host` or `cdc_ether`)
-  plus the Samsung tethering USB identity (`04e8:6864`) selects this tablet.
-  Keep that identity in `lib/usb.sh`, the dispatcher, and the tethering udev
-  rule synchronized when adapting the project to different hardware.
+- **No hook changes routing or firewall state for the tablet.** It needs only
+  the ADB tunnel, which touches neither. A hook that brings such changes back
+  must match the connection by NM name, driver *and* USB identity: Thunderbolt
+  dock Ethernet also auto-creates as `Wired connection N`, and a name match
+  alone would set `never-default` on it and cut the laptop off the internet.
 - **Never set `never-default` or change firewall zones** on named connection
-  profiles (like `Ethernet`). Only auto-created `Wired connection N` profiles
-  with a tethering driver should be modified by dispatchers.
+  profiles (like `Ethernet`).
+- **Adapting to other hardware:** the tablet rule matches Samsung's vendor ID
+  (`04e8`) plus the ADB interface class, so another tablet needs only its
+  vendor ID changed in `99-teleprompter-tablet.rules`.
 
 ## Environment
 

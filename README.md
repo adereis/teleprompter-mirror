@@ -17,8 +17,9 @@ refocus) over WiFi while it feeds clean HDMI video.
 
 ## Quick start
 
-1. Connect the tablet via USB (data cable, not charge-only) with ADB debugging enabled
-2. Start the server with USB tethering:
+1. Connect the tablet via USB (data cable, not charge-only) with ADB debugging
+   enabled, and put it on the same network as the laptop
+2. Start the server and the tablet's tunnel:
    ```bash
    ./bin/start-mirror.sh usb
    ```
@@ -29,7 +30,8 @@ refocus) over WiFi while it feeds clean HDMI video.
 4. On the tablet, open `http://localhost:8047/view` in Chrome
 
 The server binds to `localhost:8047` — the tablet reaches it via ADB reverse port
-forwarding (set up automatically by `start-mirror.sh`).
+forwarding (set up automatically by `start-mirror.sh`). The video itself goes over
+the network; see [Tablet connection](#tablet-connection).
 
 ## Pages
 
@@ -124,45 +126,56 @@ gnome-extensions info teleprompter-focus@teleprompter-mirror.local
 > window. The browser can't help either — a page is never told which window
 > the screen-share picker handed over.
 
-## USB tethering
+## Tablet connection
 
-USB tethering provides lower latency (~90ms) and a secure direct link.
-Use a **data-capable USB cable** — charge-only cables silently fail.
+The tablet needs two things:
 
-`bin/start-mirror.sh usb` handles everything: tethering, routing, firewall, ADB reverse,
-and server startup. If the ADB USB function switch doesn't work (common on Samsung),
-the script opens the tethering settings on the tablet for manual toggle.
+- **A USB cable with ADB debugging enabled.** The tablet loads `/view` and
+  exchanges the WebRTC connection setup through an ADB reverse tunnel, and the
+  cable keeps it charged. Use a **data-capable USB cable** — charge-only cables
+  silently fail.
+- **The same network as the laptop.** The video itself travels over the
+  network (the tablet's WiFi), not the cable. Forcing it over USB tethering was
+  measured and made no difference to delay or smoothness.
 
-### KVM switch recovery
+`bin/start-mirror.sh usb` sets up the tunnel and starts the server.
 
-If the tablet is connected through a USB KVM switch, switching away and back resets
-the USB tethering. Install the system hooks to automate recovery:
+**Stop the "Allow access to tablet data?" prompt.** Samsung tablets default to
+file transfer over USB and ask for permission on every connection, which gets
+old fast behind a KVM switch. Nothing here needs file access, so set the
+tablet's default USB mode to one without it: Developer options → Default USB
+configuration → MIDI, or from the laptop:
+
+```bash
+adb shell svc usb setScreenUnlockedFunctions midi
+```
+
+The laptop then sees an unused MIDI device, and ADB keeps working. The
+setting applies while the tablet's screen is unlocked; plugged in while locked,
+it switches over at unlock.
+
+### Reconnecting after a replug or KVM switch
+
+Unplugging the tablet, or switching a USB KVM away and back, drops the tunnel.
+A stream already running survives, since it no longer needs the server, but
+the next connection would fail. Install the system hooks to restore the tunnel
+automatically whenever the tablet appears with USB debugging on:
 
 ```bash
 sudo ./system/install.sh
 ```
 
-After a KVM switch: accept the USB debugging prompt on the tablet → tethering settings
-open automatically → tap the USB tethering toggle → routing/firewall/ADB reverse are
-configured automatically. Or manually: `./bin/start-mirror.sh reconnect`.
+Nothing needs tapping on the tablet. Without the hooks, run
+`./bin/start-mirror.sh reconnect`.
 
 <details>
-<summary>Manual USB tethering setup</summary>
+<summary>Manual setup</summary>
 
-1. Connect the tablet via USB with ADB/debug enabled
-2. Enable USB tethering on the tablet (Settings → Connections → Tethering), or:
-   `adb shell svc usb setFunctions rndis,adb`
-3. Fix the default route so the laptop keeps its internet:
-   ```bash
-   nmcli connection modify "<usb-connection>" ipv4.never-default yes
-   ```
-4. Trust the USB interface for WebRTC media:
-   ```bash
-   sudo firewall-cmd --zone=trusted --change-interface=usb0
-   ```
-5. Set up ADB reverse: `adb reverse tcp:8047 tcp:8047`
-6. Start the server: `./app/mirror-server.py`
-7. On the tablet, open `http://localhost:8047/view`
+1. Connect the tablet via USB with ADB debugging enabled, on the same network
+   as the laptop
+2. Set up ADB reverse: `adb reverse tcp:8047 tcp:8047`
+3. Start the server: `./app/mirror-server.py`
+4. On the tablet, open `http://localhost:8047/view`
 
 </details>
 
@@ -213,7 +226,7 @@ The cast page is configured for video call mirroring:
 - Linux with GNOME/Wayland
 - Python 3 (standard library only) — for the mirror server and camera control
 - Chrome or Chromium on both laptop and tablet
-- `adb` — for USB tethering setup and ADB reverse port forwarding
+- `adb` — for the ADB reverse tunnel to the tablet
 - USB WiFi adapter (Atheros AR9271 or similar) — for camera control (optional)
 
 ## Repository layout

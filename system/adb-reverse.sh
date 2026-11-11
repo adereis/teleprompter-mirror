@@ -1,9 +1,11 @@
 #!/bin/bash
 # Establish ADB reverse port forwarding so the tablet reaches the signaling
-# server as localhost:PORT on its own side.
-# Called by teleprompter-adb-reverse.service (udev) and the NM dispatcher.
+# server as localhost:PORT on its own side, then turn the tablet's screen to
+# full brightness for teleprompter readability.
+# Called by teleprompter-adb-reverse.service, which udev starts whenever the
+# tablet appears with USB debugging on, in any USB mode.
 #
-# Usage: adb-reverse.sh [attempt-timeout-seconds]
+# Usage: adb-reverse.sh
 #
 # This script must never start an adb server. Every adb client silently
 # daemonizes one when it cannot reach port 5037, and a server started here
@@ -19,15 +21,13 @@
 set -euo pipefail
 
 TAG="teleprompter-adb"
-# Hardcoded like the NM dispatcher's own `adb reverse`: both are system hooks
-# that cannot read the user's config.env at runtime. An explicit environment
-# override still wins.
+# Hardcoded because this runs as a system hook, which cannot read the user's
+# config.env at runtime. An explicit environment override still wins.
 PORT="${TELEPROMPTER_PORT:-8047}"
 SERVER_PORT="${ANDROID_ADB_SERVER_PORT:-5037}"
-# How long one attempt waits for the tablet. 0 means a single pass, which is
-# what the NM dispatcher wants — it must not block NetworkManager, and the
-# udev-triggered unit is already doing the patient waiting.
-ATTEMPT_TIMEOUT="${1:-45}"
+# How long one attempt waits for the tablet before failing, which hands the
+# next try to the unit's Restart=.
+ATTEMPT_TIMEOUT=45
 POLL=3
 
 log() { logger -t "$TAG" "$1"; }
@@ -95,3 +95,13 @@ if ! adb reverse --list 2>/dev/null | grep -q "tcp:$PORT tcp:$PORT"; then
 fi
 
 log "ADB reverse ready: tablet localhost:$PORT → laptop"
+
+# Full brightness for teleprompter readability. Reported rather than assumed:
+# the tunnel above is the job, so a failure here is logged and does not make
+# the unit retry, but it must not be logged as success either.
+if adb shell settings put system screen_brightness_mode 0 >/dev/null 2>&1 &&
+    adb shell settings put system screen_brightness 255 >/dev/null 2>&1; then
+    log "Tablet brightness set to max"
+else
+    log "Could not set tablet brightness"
+fi

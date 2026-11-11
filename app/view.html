@@ -80,7 +80,9 @@ async function connect() {
         video.srcObject = e.streams[0];
         video.style.display = 'block';
         overlay.classList.add('hidden');
-        // Minimize jitter buffer — USB tethering has near-zero jitter
+        // Ask for the smallest jitter buffer. This is a floor, not a size: the
+        // receiver still grows the buffer to cover the arrival jitter it sees,
+        // which measured the same (~40 ms of buffer) over WiFi and over USB.
         const recv = conn.getReceivers().find(r => r.track?.kind === 'video');
         if (recv && recv.jitterBufferTarget !== undefined) recv.jitterBufferTarget = 0;
       };

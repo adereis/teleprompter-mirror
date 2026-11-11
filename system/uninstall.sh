@@ -11,12 +11,13 @@ EXT_UUID="teleprompter-focus@teleprompter-mirror.local"
 echo "Removing system hooks and desktop entry..."
 
 rm -f /etc/udev/rules.d/99-teleprompter-tablet.rules
-rm -f /etc/udev/rules.d/99-teleprompter-tether.rules
 rm -f /etc/udev/rules.d/99-teleprompter-wifi.rules
+# Left by versions that switched the tablet into USB tethering.
+rm -f /etc/udev/rules.d/99-teleprompter-tether.rules
 udevadm control --reload-rules
 
-rm -f /etc/systemd/system/teleprompter-tether-prompt.service
 rm -f /etc/systemd/system/teleprompter-adb-reverse.service
+rm -f /etc/systemd/system/teleprompter-tether-prompt.service   # earlier versions
 rm -f /etc/systemd/system/teleprompter-wifi-rebind.service
 rm -f /usr/local/libexec/teleprompter-wifi-rebind.sh
 rm -f /usr/local/libexec/teleprompter-adb-reverse.sh
@@ -35,8 +36,8 @@ rm -f "$TARGET_HOME/.config/systemd/user/teleprompter-adb-server.service"
 runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$XDG_DIR" \
     systemctl --user daemon-reload 2>/dev/null || true
 
-rm -f /etc/NetworkManager/dispatcher.d/99-teleprompter
 rm -f /etc/NetworkManager/dispatcher.d/99-teleprompter-camera
+rm -f /etc/NetworkManager/dispatcher.d/99-teleprompter          # earlier versions
 
 rm -f "$TARGET_HOME/.local/share/applications/teleprompter-mirror.desktop"
 runuser -u "$TARGET_USER" -- update-desktop-database "$TARGET_HOME/.local/share/applications" 2>/dev/null || true
