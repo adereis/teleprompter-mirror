@@ -19,6 +19,8 @@ function harness(page, fetchImpl = async () => response()) {
   const element = () => ({
     style: {}, dataset: {}, classList: {add() {}, remove() {}},
     getContext: () => ({}), addEventListener() {},
+    cloneNode() { return element(); },
+    replaceWith(next) { this.replacedBy = next; },
     children: [], append(...kids) { this.children.push(...kids); },
     replaceChildren() { this.children = []; },
     querySelector() { return this.child ||= element(); }
@@ -214,6 +216,35 @@ test('viewer retries network errors while waiting for a cast', async () => {
   await flush();
   await h.tick(1000);
   assert.ok(h.peers[0].localDescription);
+});
+
+// Picture-in-picture can leave Chrome's persistent-video style on the element,
+// which overrides the mirroring transform. The attribute looks removable; it
+// is not.
+test('viewer video opts out of picture-in-picture', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'view.html'), 'utf8');
+  const video = html.match(/<video\b[^>]*>/)[0];
+  assert.match(video, /\sdisablepictureinpicture[\s>]/);
+});
+
+// The persistent-video mark lives on the element, so a new connection must not
+// inherit the previous connection's element.
+test('viewer gives every connection a fresh video element', async () => {
+  const h = harness('view.html', async () => response(200, {type: 'offer', sdp: 'fixture'}));
+  await flush();
+  const first = h.run('video');
+  h.peers[0].ontrack({streams: ['stream-1']});
+  assert.equal(first.srcObject, 'stream-1');
+  h.peers[0].state('failed');
+  await flush();
+  assert.equal(first.srcObject, null);
+  await h.tick(1000);
+  const second = h.run('video');
+  assert.notEqual(second, first);
+  assert.equal(first.replacedBy, second);
+  assert.equal(second.muted, true);
+  h.peers[1].ontrack({streams: ['stream-2']});
+  assert.equal(second.srcObject, 'stream-2');
 });
 
 test('all inline page scripts parse', () => {

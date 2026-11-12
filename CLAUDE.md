@@ -114,13 +114,17 @@ kicks — a worse failure than not being able to recover.
   results cannot modify a replacement peer. A retry task belongs to the capture
   that started it and is invalidated by Stop. HTTP failures trigger backoff.
 - `view.html` — Tablet-side. Receives WebRTC stream and displays it fullscreen with
-  horizontal flip (`scaleX(-1)` for teleprompter mirror effect). Sets
+  horizontal flip (`scaleX(-1)` for teleprompter mirror effect). The video
+  carries `disablepictureinpicture`, without which a trip through Chrome's
+  picture-in-picture can cancel the flip until the element is replaced (see
+  gotchas). Sets
   `jitterBufferTarget=0`, which is a floor rather than a size: the receiver
   still holds ~40 ms of buffer to cover arrival jitter, over WiFi and USB
   alike. Requests
   Screen Wake Lock to keep the tablet on. Auto-reconnects on disconnect.
   A single retry loop owns negotiation and disconnection cleanup, including
-  removing resize listeners. Failed SDP or HTTP operations re-enter that loop.
+  removing resize listeners, and gives each connection a fresh `<video>`
+  element (`freshVideo()`). Failed SDP or HTTP operations re-enter that loop.
 - `latency-test.html` — Visual latency measurement. Displays a millisecond clock
   that can be shared to the tablet; photograph both screens to measure delay.
 - `open-cast.sh` — Opens `/cast` in Chrome's `--app` mode (standalone window,
@@ -543,6 +547,34 @@ against it.
   carried.
 - Android Chrome blocks `video.play()` without prior user gesture. The `muted`
   attribute on the video element bypasses this for video-only streams.
+- **The tablet can lose the mirror with no change to the page, because
+  Chrome's picture-in-picture overrides it.** When Chrome on Android
+  auto-enters picture-in-picture for a fullscreen video (Home or an app switch
+  while `/view` is fullscreen and playing), it marks the video *persistent*,
+  and its built-in stylesheet gives `:-internal-video-persistent` a
+  `transform: none !important`. A browser `!important` outranks every page
+  declaration, `!important` included. The browser clears the mark on exit only
+  if the video is still its tracked fullscreen player at that moment
+  (`MediaWebContentsObserver::RequestPersistentVideo` returns early
+  otherwise), so the mark can outlive picture-in-picture, and the reset with
+  it. Seen on Chrome 156 on 2026-11-12: the video read normally, and the
+  jitter badge was gone too, because the same stylesheet hides everything in
+  the fullscreen element that is not an ancestor of the video. What sent the
+  tablet into picture-in-picture that time was not captured.
+  `disablepictureinpicture` on the `<video>` withdraws the permission Chrome
+  checks before auto-entering (`canDoPictureInPicture` in
+  `FullscreenVideoPictureInPictureController`), so the mark is never set. The
+  signature is `getComputedStyle(video).transform` reading `none`, with
+  `CSS.getMatchedStylesForNode` over the DevTools protocol (see *Network
+  paths* for the forwarding) listing the `:-internal-video-persistent` rule.
+  The mark lives on the element, so a reload clears it, and so does the
+  viewer's own swap to a new `<video>` at the start of every connection. A
+  mark set by some path the attribute does not cover therefore lasts one
+  connection at most. The swap is slightly less thorough than a reload: Blink
+  runs the removal cleanup after detaching the element, so it clears the
+  element and the fullscreen root but leaves a stale flag on ancestors in
+  between, such as `<body>`. Chrome's current stylesheet never reads that
+  flag.
 - **USB tethering was removed because it carried no video** (see *Network
   paths*). The docs used to claim the firewall forced the video onto USB; it
   never did. If tethering is ever brought back, git history holds the hooks and

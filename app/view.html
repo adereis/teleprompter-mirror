@@ -31,13 +31,32 @@
 </style>
 </head>
 <body>
-  <video id="video" autoplay playsinline muted></video>
+  <!-- disablepictureinpicture keeps the mirror. When Chrome on Android moves a
+       fullscreen video into picture-in-picture it marks it persistent, and the
+       browser's own !important style resets transform to none. If that mark is
+       not cleared on the way back, the video stays unmirrored until the element
+       is replaced (see freshVideo). -->
+  <video id="video" autoplay playsinline muted disablepictureinpicture></video>
   <div id="jitter"></div>
   <div id="overlay"><span>Waiting for cast…</span></div>
 <script>
 const overlay = document.getElementById('overlay');
-const video = document.getElementById('video');
+let video = document.getElementById('video');
 let pc = null;
+
+// Each connection gets a new <video>. Chrome keeps picture-in-picture's
+// persistent-video mark on the element itself, and while it is set the
+// browser's own !important style cancels the mirror. disablepictureinpicture
+// should stop the mark from ever being set; this clears it if it is.
+function freshVideo(old) {
+  const next = old.cloneNode(false);
+  // Set the property as well as the copied attribute: whether Chrome derives
+  // muted from a clone's attribute depends on a runtime flag, and an unmuted
+  // video cannot autoplay.
+  next.muted = true;
+  old.replaceWith(next);
+  return next;
+}
 
 async function waitForIce(conn) {
   if (conn.iceGatheringState === 'complete') return;
@@ -58,6 +77,7 @@ function sendViewport(ch) {
 
 async function connect() {
   while (true) {
+    video = freshVideo(video);
     let conn = null;
     const resizeListeners = [];
     try {
