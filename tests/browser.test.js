@@ -13,8 +13,9 @@ const response = (status = 200, body = {type: 'answer', sdp: 'fixture'}) => ({
   ok: status >= 200 && status < 300, status, json: async () => body
 });
 
-function harness(page, fetchImpl = async () => response()) {
+function harness(page, fetchImpl = async () => response(), {visible = false} = {}) {
   const peers = [], calls = [], timers = new Map(), listeners = new Map();
+  const documentListeners = new Map();
   const elements = new Map();
   const element = () => ({
     style: {}, dataset: {}, classList: {add() {}, remove() {}},
@@ -55,12 +56,17 @@ function harness(page, fetchImpl = async () => response()) {
     console: {error() {}}, AbortController, AbortSignal, DOMException,
     BroadcastChannel: class {postMessage() {}}, RTCPeerConnection: Peer,
     document: {
+      visibilityState: visible ? 'visible' : 'hidden', fullscreenElement: null,
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, element());
         return elements.get(id);
       },
       createElement: () => element(), createTextNode: value => ({value}),
-      querySelector: () => element(), addEventListener() {}, body: element()
+      querySelector: () => element(), body: element(),
+      addEventListener(name, callback) {
+        if (!documentListeners.has(name)) documentListeners.set(name, new Set());
+        documentListeners.get(name).add(callback);
+      }
     },
     window: {
       addEventListener(name, callback) {
@@ -79,8 +85,13 @@ function harness(page, fetchImpl = async () => response()) {
   vm.runInContext(script(page), context, {filename: page});
   if (page === 'cast.html') vm.runInContext('stream = fixtureCapture', context);
   return {
-    peers, calls, listeners,
+    peers, calls, listeners, document: context.document,
     run: code => vm.runInContext(code, context),
+    fire(name) {
+      for (const callback of documentListeners.get(name) ?? []) callback();
+      return flush();
+    },
+    pending: delay => [...timers.values()].filter(timer => timer.delay === delay).length,
     async tick(delay) {
       const due = [...timers.entries()].filter(([, timer]) => timer.delay === delay);
       assert.ok(due.length, `Expected a ${delay}ms timer`);
@@ -245,6 +256,67 @@ test('viewer gives every connection a fresh video element', async () => {
   assert.equal(second.muted, true);
   h.peers[1].ontrack({streams: ['stream-2']});
   assert.equal(second.srcObject, 'stream-2');
+});
+
+// ─── Asking the laptop to restore fullscreen ─────────────────────────────
+//
+// Only a tap can enter fullscreen from the page, so the viewer asks the
+// laptop, which supplies one over Chrome's debugging protocol.
+
+const restoreCalls = h => h.calls.filter(call => call.url === '/viewer/restore');
+const noCast = async () => response(204);
+
+test('a viewer on screen but not fullscreen asks after a grace period', async () => {
+  const h = harness('view.html', noCast, {visible: true});
+  await flush();
+  assert.equal(restoreCalls(h).length, 0);
+  await h.tick(5000);
+  const [call] = restoreCalls(h);
+  assert.equal(call.options.method, 'POST');
+});
+
+test('entering fullscreen during the grace period cancels the request', async () => {
+  const h = harness('view.html', noCast, {visible: true});
+  await flush();
+  h.document.fullscreenElement = {};
+  await h.fire('fullscreenchange');
+  assert.equal(h.pending(5000), 0);
+});
+
+test('a viewer that is not on screen never asks', async () => {
+  // Switching the tablet to another tab or app is the user's call.
+  const h = harness('view.html', noCast, {visible: false});
+  await flush();
+  assert.equal(h.pending(5000), 0);
+  h.document.visibilityState = 'visible';
+  await h.fire('visibilitychange');
+  assert.equal(h.pending(5000), 1);
+  h.document.visibilityState = 'hidden';
+  await h.fire('visibilitychange');
+  assert.equal(h.pending(5000), 0);
+});
+
+test('the viewer asks again less often until it is restored', async () => {
+  const h = harness('view.html', noCast, {visible: true});
+  await flush();
+  for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) await h.tick(delay);
+  assert.equal(restoreCalls(h).length, 6);
+});
+
+test('a failed request is retried and a restore resets the grace', async () => {
+  const h = harness('view.html', async url => {
+    if (url === '/viewer/restore') throw new Error('fixture server unavailable');
+    return response(204);
+  }, {visible: true});
+  await flush();
+  await h.tick(5000);
+  await h.tick(10000);
+  assert.equal(restoreCalls(h).length, 2);
+  h.document.fullscreenElement = {};
+  await h.fire('fullscreenchange');   // the laptop restored it
+  h.document.fullscreenElement = null;
+  await h.fire('fullscreenchange');   // a tap took it out again
+  assert.equal(h.pending(5000), 1);
 });
 
 test('all inline page scripts parse', () => {

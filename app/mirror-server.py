@@ -13,6 +13,7 @@ from pathlib import Path
 
 # Shared config lives in ../lib; make it importable when run as a script.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import tablet_viewer  # noqa: E402
 import teleprompter_config  # noqa: E402
 import window_focus  # noqa: E402
 
@@ -193,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
     _offer = None
     _answer = None
     addresses = LocalAddresses()
+    # Set in main(); a tablet_viewer.BackgroundRestorer for this server's port.
+    viewer = None
 
     def _authorized(self, guarded):
         """Reject requests another origin's page could have made.
@@ -279,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
                 lambda: window_focus.remember(request.get("id"),
                                               surface=request.get("surface")))
 
+        if self.path == "/viewer/restore":
+            return self._viewer_restore(body)
+
         if self.path in ("/offer", "/answer"):
             # Outside the lock: a slow `ip` call must not hold up the other
             # side's request.
@@ -320,6 +326,32 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return request
 
+    def _viewer_restore(self, body):
+        """Queue a restore of the tablet's viewer and answer at once.
+
+        The viewer asks when it finds itself on screen but not fullscreen; the
+        tunnel hook asks with `foreground` on every connect. The work runs on
+        the restorer's thread: it waits on adb and the tablet for seconds, and
+        neither caller should hold a request open that long. Both flags are
+        fixed actions on the viewer tab, so nothing in the request can point
+        the restore at another page.
+        """
+        request = self._json_body(body)
+        if request is None:
+            return
+        options = {}
+        for key in ("foreground", "reload"):
+            value = request.get(key, False)
+            if not isinstance(value, bool):
+                return self._respond(400, "application/json",
+                                     json.dumps({"error": f"{key} must be true or false"}))
+            options[key] = value
+        if Handler.viewer is None:
+            return self._respond(503, "application/json",
+                                 json.dumps({"error": "viewer restore is not set up"}))
+        Handler.viewer.request(**options)
+        self._respond(202, "application/json", json.dumps({"queued": True}))
+
     def _focus_response(self, operation):
         """Run a window_focus operation, reporting failures as JSON errors.
 
@@ -357,6 +389,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     Handler.addresses = LocalAddresses(fixed=args.ip)
+    Handler.viewer = tablet_viewer.BackgroundRestorer(args.port)
 
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     print(f"Teleprompter mirror on {args.bind}:{args.port}")

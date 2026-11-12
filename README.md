@@ -168,6 +168,31 @@ sudo ./system/install.sh
 Nothing needs tapping on the tablet. Without the hooks, run
 `./bin/start-mirror.sh reconnect`.
 
+### Keeping the viewer on screen
+
+With the system hooks installed, the tablet works without being touched.
+Each time it connects (a replug, a KVM switch, a login), the laptop wakes
+it, brings Chrome to the front, switches to the viewer (opening it if no tab
+has it) and makes it fullscreen. A locked tablet still has to be unlocked by
+hand.
+
+The viewer also stays fullscreen. If it drops out, because a tap toggled it
+off, the page reloaded or Chrome restarted, it asks the laptop, which puts
+it back about five seconds later. Switching the tablet to another app or tab
+is left alone: the laptop only steps in for a viewer that is on screen.
+
+When something is stuck, reload the viewer from the laptop. Right-click
+"Teleprompter Mirror" in the dash or app grid and choose **Reload Tablet
+Viewer**, or run:
+
+```bash
+./bin/restore-viewer.sh --reload
+```
+
+This goes through Chrome's remote debugging, which USB debugging already
+enables, so there is nothing to turn on. The laptop opens that connection
+only while it needs it, through a socket that only your user can reach.
+
 <details>
 <summary>Manual setup</summary>
 
@@ -209,6 +234,9 @@ troubleshooting.
   (teleprompter effect) and screen wake lock
 - `mirror-server.py` handles signaling (SDP offer/answer exchange) and rewrites
   Chrome's mDNS ICE candidates to real LAN IPs so ICE can connect
+- `tablet_viewer.py` keeps the viewer fullscreen. A page can only enter
+  fullscreen from a tap, so the laptop supplies one through Chrome's DevTools
+  protocol over adb
 - `camera-control.py` controls the camera via Sony's Camera Remote API (JSON-RPC
   over WiFi) — zoom, refocus, and status queries
 
@@ -235,8 +263,10 @@ The cast page is configured for video call mirroring:
 app/        WebRTC cast web app + signaling server (mirror-server.py, *.html, assets)
 camera/     Sony A6300 control over the Camera Remote API (camera-control.py)
 lib/        shared config loaded by both the scripts and the Python tools,
-            plus window_focus.py (raising the window being shared)
-bin/        user-facing launchers (start-mirror.sh, open-cast.sh, focus-shared.sh)
+            plus window_focus.py (raising the window being shared) and
+            tablet_viewer.py (keeping the tablet's viewer fullscreen)
+bin/        user-facing launchers (start-mirror.sh, open-cast.sh, focus-shared.sh,
+            restore-viewer.sh)
 system/     OS integration installed by system/install.sh:
               udev/            USB device-detection rules
               systemd/         services

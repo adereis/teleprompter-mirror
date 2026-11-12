@@ -5,8 +5,12 @@ Exec=__PROJECT_DIR__/bin/open-cast.sh
 Icon=video-display
 Type=Application
 Categories=Utility;
-Actions=focus-shared;
+Actions=focus-shared;reload-viewer;
 
 [Desktop Action focus-shared]
 Name=Focus Shared Window
 Exec=__PROJECT_DIR__/bin/focus-shared.sh
+
+[Desktop Action reload-viewer]
+Name=Reload Tablet Viewer
+Exec=__PROJECT_DIR__/bin/restore-viewer.sh --reload

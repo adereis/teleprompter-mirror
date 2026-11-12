@@ -1,7 +1,8 @@
 #!/bin/bash
 # Establish ADB reverse port forwarding so the tablet reaches the signaling
-# server as localhost:PORT on its own side, then turn the tablet's screen to
-# full brightness for teleprompter readability.
+# server as localhost:PORT on its own side, turn the tablet's screen to full
+# brightness for teleprompter readability, and have the mirror server bring
+# the viewer on screen in fullscreen.
 # Called by teleprompter-adb-reverse.service, which udev starts whenever the
 # tablet appears with USB debugging on, in any USB mode.
 #
@@ -184,4 +185,16 @@ if adb shell settings put system screen_brightness_mode 0 >/dev/null 2>&1 &&
     log "Tablet brightness set to max"
 else
     log "Could not set tablet brightness"
+fi
+
+# Bring the viewer up on the tablet: wake it, show Chrome, switch to the
+# viewer tab (opening one if needed) and make it fullscreen. The mirror server
+# does the work on its own thread. A restore can outlast this unit's start
+# timeout, and anything started from here would be killed with the unit.
+# Reported rather than assumed, and not fatal, like the brightness.
+if curl -fsS -m 5 -X POST -H 'Content-Type: application/json' \
+    -d '{"foreground": true}' "http://127.0.0.1:$PORT/viewer/restore" >/dev/null 2>&1; then
+    log "Asked the mirror server to bring up the viewer"
+else
+    log "Could not ask the mirror server to bring up the viewer"
 fi

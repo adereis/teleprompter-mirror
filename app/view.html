@@ -198,6 +198,53 @@ document.body.addEventListener('click', () => {
   else
     document.exitFullscreen();
 });
+
+// Ask the laptop to put the viewer back into fullscreen. The page can only
+// enter fullscreen from a tap, so after a reload, a Chrome restart or a tap
+// that toggled it off, the laptop supplies the gesture through Chrome's
+// debugging protocol (lib/tablet_viewer.py). The grace period lets a tap out
+// of fullscreen last a few seconds. A viewer that is not on screen never
+// asks, so switching the tablet to another tab or app is left alone.
+const RESTORE_GRACE_MS = 5000;
+const RESTORE_MAX_MS = 60000;
+let restoreTimer = null;
+let restoreDelay = RESTORE_GRACE_MS;
+
+function wantsRestore() {
+  return document.visibilityState === 'visible' && !document.fullscreenElement;
+}
+
+function scheduleRestore() {
+  if (!wantsRestore()) {
+    clearTimeout(restoreTimer);
+    restoreTimer = null;
+    restoreDelay = RESTORE_GRACE_MS;
+    return;
+  }
+  if (restoreTimer === null) restoreTimer = setTimeout(requestRestore, restoreDelay);
+}
+
+async function requestRestore() {
+  restoreTimer = null;
+  if (!wantsRestore()) return scheduleRestore();
+  try {
+    const res = await fetch('/viewer/restore', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    if (!res.ok) console.error(`Viewer restore request failed (${res.status})`);
+  } catch (err) {
+    console.error('Viewer restore request failed:', err);
+  }
+  // The laptop restores in the background. Success arrives as a
+  // fullscreenchange, which resets all this; until then, ask again, less
+  // often each time.
+  restoreDelay = Math.min(restoreDelay * 2, RESTORE_MAX_MS);
+  scheduleRestore();
+}
+
+document.addEventListener('fullscreenchange', scheduleRestore);
+document.addEventListener('visibilitychange', scheduleRestore);
+scheduleRestore();
 </script>
 </body>
 </html>

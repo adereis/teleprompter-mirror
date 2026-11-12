@@ -24,8 +24,9 @@ app/        mirror-server.py, cast.html, view.html, latency-test.html, icon.svg,
 camera/     camera-control.py
 lib/        config.sh, teleprompter_config.py        (shared config)
             window_focus.py                        (raise the shared window)
+            tablet_viewer.py                       (keep the viewer fullscreen)
 bin/        start-mirror.sh, open-cast.sh            (user launchers)
-            focus-shared.sh
+            focus-shared.sh, restore-viewer.sh
 system/     install.sh, uninstall.sh, *.desktop, wifi-rebind.sh
             adb-reverse.sh                         (tablet tunnel)
             udev/ *.rules · systemd/ *.service
@@ -39,13 +40,14 @@ tests/      loader.py, test_*.py
 Cross-directory wiring to keep in mind when moving things:
 - `app/mirror-server.py` and `camera/camera-control.py` add `../lib` to
   `sys.path` before `import teleprompter_config`; `mirror-server.py` imports
-  `window_focus` from there too.
+  `window_focus` and `tablet_viewer` from there too.
 - `bin/*.sh` source `../lib/config.sh`; `system/install.sh` substitutes
   `__PROJECT_DIR__` with the **repo root** (its own parent), so the baked
   paths are `app/mirror-server.py`, `bin/open-cast.sh`, `camera/camera-control.py`,
-  `bin/focus-shared.sh`.
+  `bin/focus-shared.sh`, `bin/restore-viewer.sh`.
 - `bin/focus-shared.sh` runs `lib/window_focus.py` directly — no server
   involved, so the desktop action works whether or not a cast is running.
+  `bin/restore-viewer.sh` runs `lib/tablet_viewer.py` the same way.
 - The GNOME extension UUID (`teleprompter-focus@teleprompter-mirror.local`)
   appears in four places that must stay in sync: the extension directory name,
   `EXTENSION_UUID` in `lib/window_focus.py`, `EXT_UUID` in `system/install.sh`
@@ -91,7 +93,9 @@ kicks — a worse failure than not being able to recover.
 - `mirror-server.py` — Python HTTP server (stdlib only, no deps). Binds to
   `127.0.0.1:8047` by default (localhost only — tablet connects via ADB reverse).
   Serves HTML pages, static assets (icon, manifest), and acts as the WebRTC
-  signaling relay (SDP offer/answer exchange via POST/GET). Rewrites Chrome mDNS
+  signaling relay (SDP offer/answer exchange via POST/GET). Also queues
+  restores of the tablet's viewer (`POST /viewer/restore`, see *Keeping the
+  viewer fullscreen*). Rewrites Chrome mDNS
   ICE candidates to real LAN IPs in `_fix_mdns()`. Supports `--bind` to override
   the bind address and `--ip` to force a specific IP for mDNS rewrite.
   `LocalAddresses` reads those IPs (`ip -j -4 addr show scope global`) on every
@@ -125,6 +129,10 @@ kicks — a worse failure than not being able to recover.
   A single retry loop owns negotiation and disconnection cleanup, including
   removing resize listeners, and gives each connection a fresh `<video>`
   element (`freshVideo()`). Failed SDP or HTTP operations re-enter that loop.
+  While on screen and not fullscreen it asks the laptop to restore
+  fullscreen after a 5 s grace, then less often (see *Keeping the viewer
+  fullscreen*). A tap still toggles fullscreen; the grace is how long a tap
+  out lasts.
 - `latency-test.html` — Visual latency measurement. Displays a millisecond clock
   that can be shared to the tablet; photograph both screens to measure delay.
 - `open-cast.sh` — Opens `/cast` in Chrome's `--app` mode (standalone window,
@@ -298,6 +306,72 @@ The remembered target lives in `~/.config/teleprompter-mirror/focus-target.json`
 rather than the page's `localStorage` so the cast button, the desktop action,
 and a keyboard shortcut all raise the same window.
 
+### Keeping the viewer fullscreen
+
+The tablet is meant to run untouched, and fullscreen is the part that resists
+it. Chrome grants `requestFullscreen()` only in response to a tap, and the
+page loses fullscreen on every reload, every Chrome restart, and every tap on
+the viewer, which toggles it. So the laptop supplies the tap. Chrome's
+DevTools protocol, which USB debugging exposes on the tablet as the abstract
+socket `chrome_devtools_remote`, runs `Runtime.evaluate` with
+`userGesture: true` as though the user had just tapped.
+
+Three callers ask for a restore:
+
+| Caller | When | Mode |
+|---|---|---|
+| `view.html` | on screen and not fullscreen for 5 s, then at 10, 20, 40 and every 60 s | plain |
+| `system/adb-reverse.sh` | after every verified tunnel: replug, KVM switch, login | `foreground` |
+| `bin/restore-viewer.sh`, desktop action *Reload Tablet Viewer* | on demand | `foreground`, plus `--reload` from the action |
+
+The first two POST `/viewer/restore`. The server answers 202 at once and runs
+the restore on `BackgroundRestorer`'s thread. Requests that arrive while one
+runs merge into a single follow-up with the union of their flags, so a
+connect's `foreground` is not lost behind a viewer's plain request. The hook
+goes through the server rather than restoring itself: a restore can outlast
+the oneshot's `TimeoutStartSec=90`, and anything the hook started would die
+with the unit's cgroup. The CLI calls `tablet_viewer.restore()` directly, so
+it works even with a wedged server, and `restore.lock` (a blocking, bounded
+`flock`) serializes it against the server's restores.
+
+`restore()` runs these steps:
+
+1. Probe the adb server's port and refuse if it is closed. This is the same
+   never-start-a-server rule as `adb-reverse.sh`.
+2. With `foreground`, wake the screen with `KEYCODE_WAKEUP` (never `POWER`,
+   which toggles) and start Chrome's launcher activity, which resumes its
+   task.
+3. Forward `chrome_devtools_remote` to
+   `$XDG_RUNTIME_DIR/teleprompter-mirror/devtools.sock` for the duration,
+   never to a TCP port. Anything on the laptop can connect to a forwarded TCP
+   port and drive the tablet's Chrome, including other pages open there.
+4. Find the viewer tab (`select_viewer_target()`, pure). With `foreground`,
+   switch to it (`/json/activate`), or open one (`PUT /json/new`) if there is
+   none.
+5. Read `{fullscreen, visible}` from the page. A page that misses
+   `CDP_TIMEOUT` is reloaded, because a reload needs nothing from it. Without
+   `foreground`, a viewer that has gone off screen is left alone: the user
+   switched away after it asked. With `foreground`, wait up to
+   `VISIBLE_TIMEOUT` for it to come on screen, and fail if it does not, as
+   on a locked tablet.
+6. Call `requestFullscreen()` with the gesture.
+
+Every outcome is a `[viewer]` line in the server's journal
+(`journalctl --user -u teleprompter-mirror`).
+
+Two observed behaviors shape the code:
+
+- **adb leaves the socket file behind** when a `localfilesystem:` forward is
+  removed, and a killed run leaves the forward itself. So
+  `devtools_forward()` clears both before forwarding as well as after.
+- **Chrome's debug HTTP server ignores `Connection: close`**, so reading a
+  reply to EOF hangs. `_UnixHTTPConnection` reuses `http.client`, which
+  frames replies by `Content-Length`.
+
+The WebSocket client is hand-written, since the project is stdlib only.
+`parse_frame()` consumes nothing from a partial frame, so a call that times
+out mid-frame leaves the stream usable for the reload that follows.
+
 ### KVM switch automation
 
 When the tablet and camera WiFi adapter are on a USB KVM switch,
@@ -387,7 +461,8 @@ the dongle brings back `wlan0` and nothing else.
   `adb devices` straight after `adb kill-server`, which would have started a
   server inside the unit. Once the tunnel is verified it sets the tablet's
   brightness to max, logging a failure without failing the unit, since the
-  tunnel is the job.
+  tunnel is the job. It then asks the mirror server to bring the viewer up
+  (`POST /viewer/restore` with `foreground`), reported the same way.
 - `99-teleprompter-wifi.rules` — udev rule. Detects the Atheros AR9271 USB WiFi
   adapter (`0cf3:9271`) and triggers `teleprompter-wifi-rebind.service`. After
   KVM switches or port changes, the `ath9k_htc` driver can fail to claim the
@@ -473,6 +548,11 @@ against it.
   testable: `_fix_mdns` (SDP rewriting), `parse_device_descriptor` (camera
   SSDP XML), and `select_window` (window matching) take values and return
   values, with no I/O.
+- `tests/test_tablet_viewer.py` runs the DevTools client against a fake of
+  Chrome's debug socket on a real Unix socket: the HTTP endpoints plus a
+  WebSocket page session that sends events, pings, fragmented replies, or no
+  reply at all. The hand-written WebSocket code and `restore()` are tested
+  together, with only adb faked.
 - `run-tests.sh` also parses the GNOME extension with `node --check` (Node 22
   detects the ES module syntax). Without it a typo there only surfaces as
   "extension failed to load" at the next login. The check is guarded by a
@@ -895,6 +975,11 @@ This repo is public. Every commit is auditable. Follow these rules strictly.
   connections arrive from `127.0.0.1`, so they are indistinguishable from
   local ones. Keep these endpoints to listing and raising windows that already
   exist. Never let them launch, close, or send input to anything.
+- **`/viewer/restore` is reachable from the tablet too**, and from local tools
+  without an `Origin`. It drives the tablet's Chrome through the debugger,
+  which can do anything a user can, so it takes only two fixed flags and acts
+  only on the viewer tab. Never let it accept a URL, a script, or a target
+  from the request.
 - **Camera WiFi uses a dedicated adapter** (`wlan0`) with `never-default yes` so
   it never becomes a route to the internet.
 ### Dispatcher and system hooks

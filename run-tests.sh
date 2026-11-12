@@ -23,7 +23,8 @@ node tests/browser.test.js
 echo
 echo "== Python byte-compile =="
 python3 -m py_compile app/mirror-server.py camera/camera-control.py \
-    lib/teleprompter_config.py lib/window_focus.py system/extension-state.py
+    lib/teleprompter_config.py lib/window_focus.py lib/tablet_viewer.py \
+    system/extension-state.py
 echo "ok"
 
 echo

@@ -66,7 +66,7 @@ class FakeServer:
 class AdbReverseTest(unittest.TestCase):
     def run_script(self, listed=True, shell_status=0, server=True,
                    before="", unlisted_polls=0, adb_on_bus=False,
-                   kills_needed=1, reenumerate_on_kill=False):
+                   kills_needed=1, reenumerate_on_kill=False, curl_status=0):
         """Run the script against fakes.
 
         `adb devices` answers `before` for the first `unlisted_polls` calls
@@ -111,6 +111,8 @@ case "$1 ${{2:-}}" in
 esac
 ''',
                 "logger": 'printf "%s\\n" "${@: -1}" >> "$TEST_LOG"\n',
+                # Never the real one: it would reach whatever listens on the port.
+                "curl": f'printf "curl %s\\n" "$*" >> "$TEST_CALLS"; exit {curl_status}\n',
                 # The script's waits are real time; shrink them, keep the count.
                 "sleep": f'exec {SLEEP} 0.02\n',
             }
@@ -152,6 +154,20 @@ esac
         self.assertIn("screen_brightness 255", calls)
         self.assertIn("Tablet brightness set to max", log)
 
+    def test_verified_tunnel_then_the_viewer_is_brought_up(self):
+        result, calls, log = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [request] = [line for line in calls.splitlines() if line.startswith("curl ")]
+        self.assertIn("http://127.0.0.1:9000/viewer/restore", request)
+        self.assertIn('{"foreground": true}', request)
+        self.assertIn("Asked the mirror server to bring up the viewer", log)
+
+    def test_an_unreachable_server_is_reported_but_not_fatal(self):
+        result, _, log = self.run_script(curl_status=7)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Could not ask the mirror server to bring up the viewer", log)
+        self.assertNotIn("Asked the mirror server", log)
+
     def test_brightness_failure_is_reported_but_not_fatal(self):
         result, _, log = self.run_script(shell_status=1)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -165,6 +181,7 @@ esac
         self.assertIn("reported success but is not listed", log)
         self.assertNotIn("ADB reverse ready", log)
         self.assertNotIn("shell", calls)
+        self.assertNotIn("curl", calls)
 
     def test_no_server_means_no_adb_client_at_all(self):
         # Any adb client would daemonize a server in the unit's cgroup.
