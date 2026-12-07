@@ -680,6 +680,19 @@ against it.
   inert MIDI device on the laptop, and ADB works in it as in any mode. It is
   tablet state, not repo state, so a factory reset loses it; README tells
   users to set it.
+- **`unauthorized` in `adb devices` is the tablet waiting for a person, not a
+  fault on the laptop.** The cable, the USB ACL and the adb server are all
+  working; the tablet has seen this computer's key and not approved it. Each
+  computer behind the KVM switch has its own key and needs its own "Always
+  allow". Without that tick, an approval ends at the next re-enumeration.
+  Android shows the prompt once per connection, so one raised on a locked or
+  unattended screen is gone, and only a replug or KVM switch with the tablet
+  unlocked brings it back. `adb-reverse.sh` cannot help here; it retries until
+  its window runs out. On 2026-12-07 a missed prompt made it look as if only
+  tethering mode would raise one, but a later attempt in MIDI mode raised and
+  accepted it normally, so the USB mode is not a factor. Approvals also lapse
+  after seven days without a connection, unless the tablet's *Disable adb
+  authorization timeout* is on (`adb_allowed_connection_time` 0).
 - A newly installed GNOME Shell extension is invisible to the running shell:
   `gnome-extensions enable` answers "Extension does not exist", and
   `org.gnome.Shell.Extensions.ReloadExtension` now returns

@@ -156,6 +156,17 @@ The laptop then sees an unused MIDI device, and ADB keeps working. The
 setting applies while the tablet's screen is unlocked; plugged in while locked,
 it switches over at unlock.
 
+**Approve each computer once.** The first time a computer connects, the
+tablet asks "Allow USB debugging?". Tick **Always allow from this computer**
+before tapping Allow; without it, the approval lasts only until the next
+replug or KVM switch. Two computers sharing the tablet through a KVM switch
+each need their own approval, since each has its own key. The prompt appears
+only at the moment of connecting and only on an unlocked screen, so if it was
+missed, `adb devices` lists the tablet as `unauthorized`: unlock the tablet
+and replug it, or switch the KVM away and back. Android also forgets a
+computer it has not seen for seven days. If one of them can sit unused that
+long, turn on Developer options → **Disable adb authorization timeout**.
+
 ### Reconnecting after a replug or KVM switch
 
 Unplugging the tablet, or switching a USB KVM away and back, drops the tunnel.
