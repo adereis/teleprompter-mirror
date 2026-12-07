@@ -67,7 +67,9 @@ so a one-off `TELEPROMPTER_PORT=9000 ./bin/start-mirror.sh` still works. The con
 file lives outside the repo (`~/.config`), so machine-specific values never get
 committed. Re-run `sudo ./system/install.sh` after changing
 `TELEPROMPTER_CAMERA_CONNECTION`, since that value is baked into the installed
-NetworkManager dispatcher.
+NetworkManager dispatcher. The camera is optional: on a machine with no
+NetworkManager profile of that name, the installer says so, skips the camera
+WiFi tuning, and installs everything else.
 
 ## Finding the shared window again
 

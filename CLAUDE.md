@@ -74,7 +74,13 @@ built-in default**.
   `TELEPROMPTER_CAMERA_BSSID` to the NM connection profile (BSSID lock) if
   set — this tells NM the camera is a single AP, disabling background
   scanning that takes the adapter off-channel and causes inactivity kicks.
-  Re-run `install.sh` after changing either value.
+  Re-run `install.sh` after changing either value. Both profile tweaks (that
+  lock and disabling power save) are skipped, with a message, when no profile
+  of that name exists. The camera is optional, and under `set -e` a failed
+  `nmcli connection modify` used to abort the install halfway, after the
+  system hooks but before the desktop entry, user services and extension. The
+  dispatcher is still installed and stays inert until such a profile exists,
+  so the remedy is to create it and re-run `install.sh`.
 
 When adding a new tunable: add it to `DEFAULTS` in `lib/teleprompter_config.py`,
 the defaults block + export list in `lib/config.sh`, and `config.example.env`.
